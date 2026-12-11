@@ -2,7 +2,6 @@ package io.daobab.converter.json.conversion;
 
 import io.daobab.converter.json.JsonConverterManager;
 import io.daobab.creation.EntityCreator;
-import io.daobab.error.DaobabException;
 import io.daobab.model.Entity;
 import io.daobab.model.Field;
 import io.daobab.model.RelatedTo;
@@ -72,70 +71,12 @@ public class EntityJsonConversion<E extends Entity> extends FromJsonContext {
         return EntityCreator.createEntity(entityClass, map);
     }
 
-    public E fromJson(Class<E> entityClass, String sb) {
-        Map<String, String> hashMap = new HashMap<>();
-        if (!sb.startsWith("{") || !sb.endsWith("}")) {
-            throw new DaobabException("Cannot convert a JSON array");
-        }
-        sb = sb.substring(sb.indexOf("{") + 1, sb.lastIndexOf("}"));
-
-        int len = sb.length();
-        int i;
-
-        int state = NOTHING;
-
-        StringBuilder key = new StringBuilder();
-        StringBuilder value = new StringBuilder();
-
-
-        for (i = 0; i < len; i++) {
-            char znak = sb.charAt(i);
-            if (state == NOTHING && (znak == '\"')) {
-                state = KEY_OPENED;
-                continue;
-            }
-
-            if (state == KEY_OPENED && (znak == '\"')) {
-                state = KEY_CLOSED;
-                continue;
-            }
-
-            if (state == KEY_CLOSED && (znak == ':')) {
-                state = KEY_VAL_SEPARATOR;
-                continue;
-            }
-
-            if (state == KEY_OPENED) {
-                key.append(znak);
-            }
-
-            if (state == KEY_VAL_SEPARATOR || state == VAL_OPENED || state == VAL_CLOSED) {
-                if (state == KEY_VAL_SEPARATOR && znak == '\"') {
-                    state = VAL_OPENED;
-                    continue;
-                } else if (state == VAL_OPENED && znak == '\"') {
-                    state = VAL_CLOSED;
-                    continue;
-                }
-
-                if ((state == KEY_VAL_SEPARATOR || state == VAL_CLOSED) && (znak == ',')) {
-                    state = NOTHING;
-
-                    putKeys(key, value, hashMap);
-                    key = new StringBuilder();
-                    value = new StringBuilder();
-                    continue;
-                }
-
-                value.append(znak);
-            }
-        }
-        //the last pair
-        if (!key.toString().isEmpty()) {
-            putKeys(key, value, hashMap);
-        }
-
-        return fromJsonMap(entityClass, hashMap);
+    /**
+     * Rebuilds the entity from its JSON object form; every pair is handed to the converter of the column of the
+     * same name (see {@link #fromJsonMap}).
+     */
+    public E fromJson(Class<E> entityClass, String json) {
+        return fromJsonMap(entityClass, readJsonObject(json));
     }
 
 

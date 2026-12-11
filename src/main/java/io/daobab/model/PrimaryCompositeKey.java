@@ -206,6 +206,19 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
         return target.select(entity).where(new WhereAnd().and(getCompositeKeyWhere(this)).and(where)).findOne();
     }
 
+    /**
+     * The single value of {@code col} in the row carrying this composite key - the counterpart of
+     * {@link PrimaryKey#findRelatedOne(QueryTarget, Column)}, which the composite key was missing.
+     *
+     * @param target the target to read from
+     * @param col    the column to read
+     * @return the value, or {@code null} when no row carries this key
+     */
+    @SuppressWarnings("rawtypes")
+    default <F1, R1 extends RelatedTo> F1 findRelatedOne(QueryTarget target, Column<E, F1, R1> col) {
+        return target.select(col).where(getCompositeKeyWhere(this)).findOne();
+    }
+
 
 }
 

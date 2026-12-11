@@ -454,6 +454,87 @@ class TestTransactionConnectionHandling {
         assertEquals(1, target.log.connectionsOpened, "and no fresh connection taken behind the caller's back");
     }
 
+    // ---------------------------------------------------------------- batched insertAll / replaceAll
+
+    @Test
+    void batchedInsertAllStoresEveryEntityExactlyOnce() {
+        StubTarget target = new StubTarget();
+
+        //the batch list used to keep everything already stored, so each batch inserted all the previous entities
+        //again: five entities with commitEvery 2 produced seventeen inserts in four transactions
+        target.insertAll(actors(5), 2);
+
+        assertEquals(5, target.log.statements.size(), "five entities, five inserts");
+        assertEquals(3, target.log.connectionsOpened, "batches of 2, 2 and 1");
+        assertEquals(3, target.log.commits);
+        assertEquals(3, target.log.closes);
+    }
+
+    @Test
+    void batchedInsertAllFillsWholeBatchesOfTheRequestedSize() {
+        StubTarget target = new StubTarget();
+
+        target.insertAll(actors(4), 2);
+
+        assertEquals(4, target.log.statements.size());
+        assertEquals(2, target.log.connectionsOpened, "two full batches, no trailing empty one");
+        assertEquals(2, target.log.commits);
+    }
+
+    @Test
+    void batchedInsertAllRejectsANonPositiveBatchSize() {
+        StubTarget target = new StubTarget();
+
+        //commitEvery 0 used to commit after every single add and then insert everything once more
+        assertThrows(DaobabException.class, () -> target.insertAll(actors(3), 0));
+        assertThrows(DaobabException.class, () -> target.insertAll(actors(3), -1));
+
+        assertEquals(0, target.log.connectionsOpened);
+    }
+
+    @Test
+    void insertAllReturnsItsConnectionWhenAnEntityFails() {
+        StubTarget target = new StubTarget();
+        target.failOnExecute = true;
+
+        assertThrows(DaobabSQLException.class, () -> target.insertAll(actors(3)));
+
+        assertEquals(1, target.log.connectionsOpened);
+        assertEquals(0, target.log.commits, "a batch that failed must not be committed");
+        assertEquals(1, target.log.rollbacks);
+        assertEquals(1, target.log.closes, "and its connection must not be leaked");
+    }
+
+    @Test
+    void insertAllInsideAnOpenTransactionJoinsIt() {
+        StubTarget target = new StubTarget();
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+
+        //this used to fail outright: insertAll always began a transaction of its own
+        tx.insertAll(actors(3));
+
+        assertEquals(1, target.log.connectionsOpened, "no transaction of its own");
+        assertEquals(3, target.log.statements.size());
+        assertEquals(0, target.log.commits, "the enclosing transaction still owns the commit");
+
+        tx.commit();
+        assertEquals(1, target.log.commits);
+        assertEquals(1, target.log.closes);
+    }
+
+    @Test
+    void replaceAllStoresEveryEntityOnceAsAReplace() {
+        StubTarget target = new StubTarget();
+
+        target.replaceAll(actors(3), 2);
+
+        assertEquals(3, target.log.statements.size());
+        assertEquals(2, target.log.connectionsOpened);
+        assertEquals(2, target.log.commits);
+        assertTrue(target.log.statements.get(0).toUpperCase().contains("REPLACE"),
+                target.log.statements.get(0));
+    }
+
     // ---------------------------------------------------------------- a finished transaction handle
 
     @Test
@@ -514,6 +595,14 @@ class TestTransactionConnectionHandling {
 
     private static Actor actor(int id, String first, String last) {
         return new Actor().setActorId(id).setFirstName(first).setLastName(last);
+    }
+
+    private static List<Actor> actors(int howMany) {
+        List<Actor> rv = new ArrayList<>(howMany);
+        for (int i = 1; i <= howMany; i++) {
+            rv.add(actor(i, "FIRST" + i, "LAST" + i));
+        }
+        return rv;
     }
 
     /** What the target did to the connections it was handed. */

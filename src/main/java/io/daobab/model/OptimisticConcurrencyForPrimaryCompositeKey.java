@@ -40,7 +40,9 @@ public interface OptimisticConcurrencyForPrimaryCompositeKey<E extends PrimaryCo
 
         if (dbval != null) throw new DaobabException("Optimistic Concurrency Error");
 
-        F cellval = getOCCColumn().getValue((R) dbval);
+        //dbval is null by the check above, so reading the version off it threw AttemptToReadFromNullEntityException
+        //every single time - the version has to be read from the row, the way the single column key does it
+        F cellval = entityToUpdate.findRelatedOne(target, getOCCColumn());
 
         Object val;
 

@@ -49,25 +49,31 @@ public interface QueryTarget extends Target, QueryDataBaseHandler, FrozenQueryBu
         return new DataBaseQueryInsert<>(this, entity);
     }
 
+    /**
+     * Inserts every entity of the collection as one unit of work: either all of them are stored, or none is.
+     * <p>
+     * When a transaction is already open on this target the inserts join it and the caller keeps control of the
+     * commit. Otherwise a transaction is opened here, committed once at the end, and rolled back when any insert
+     * fails - either way its connection is returned.
+     *
+     * @param entities the entities to insert
+     * @return {@code true} when every entity was stored
+     */
     default <E extends Entity> boolean insertAll(Collection<? extends E> entities) {
-        OpenedTransactionDataBaseTarget transactionTarget = this.beginTransaction();
-        for (E entity : entities) {
-            DataBaseQueryInsert queryInsert = new DataBaseQueryInsert<>(transactionTarget, entity);
-            queryInsert.execute(false);
-        }
-        transactionTarget.commit();
-        return true;
+        return storeAll(entities, false);
     }
 
+    /**
+     * Inserts every entity of the collection in transactions of at most {@code commitEvery} entities each, so a
+     * long batch does not have to be committed (or rolled back) as a whole. Every entity is inserted exactly
+     * once; a failing batch is rolled back and stops the run, leaving the batches committed before it in place.
+     *
+     * @param entities    the entities to insert
+     * @param commitEvery how many entities one transaction may hold, at least 1
+     * @return {@code true} when every entity was stored
+     */
     default <E extends Entity> boolean insertAll(Collection<? extends E> entities, int commitEvery) {
-        Collection<E> sub = new ArrayList<>();
-        entities.forEach(entity -> {
-            sub.add(entity);
-            if (sub.size() > commitEvery) {
-                insertAll(sub);
-            }
-        });
-        return insertAll(sub);
+        return storeAllInBatches(entities, commitEvery, false);
     }
 
 
@@ -82,26 +88,68 @@ public interface QueryTarget extends Target, QueryDataBaseHandler, FrozenQueryBu
                 .setMode(DataBaseQueryInsert.MODE_REPLACE);
     }
 
+    /** Like {@link #insertAll(Collection)}, but every entity replaces the row it collides with. */
     default <E extends Entity> boolean replaceAll(Collection<E> entities) {
-        OpenedTransactionDataBaseTarget transactionTarget = this.beginTransaction();
-        for (E entity : entities) {
-            DataBaseQueryInsert<E> queryInsert = new DataBaseQueryInsert<>(transactionTarget, entity);
-            queryInsert.setMode(DataBaseQueryInsert.MODE_REPLACE);
-            queryInsert.execute(false);
+        return storeAll(entities, true);
+    }
+
+    /** Like {@link #insertAll(Collection, int)}, but every entity replaces the row it collides with. */
+    default <E extends Entity> boolean replaceAll(Collection<? extends E> entities, int commitEvery) {
+        return storeAllInBatches(entities, commitEvery, true);
+    }
+
+    /**
+     * Stores the whole collection in a single transaction, joining the one already open on this target when
+     * there is one.
+     */
+    private <E extends Entity> boolean storeAll(Collection<? extends E> entities, boolean replace) {
+        if (isTransactionActive()) {
+            //already inside a transaction: join it and let its owner decide when to commit
+            storeEach(this, entities, replace);
+            return true;
         }
-        transactionTarget.commit();
+        OpenedTransactionDataBaseTarget transaction = beginTransaction();
+        try {
+            storeEach(transaction, entities, replace);
+            transaction.commit();
+            return true;
+        } catch (RuntimeException e) {
+            //without this a failing batch left its connection open, holding the transaction and its locks
+            transaction.rollback();
+            throw e;
+        }
+    }
+
+    /**
+     * Stores the collection in consecutive transactions of {@code commitEvery} entities. The batch list is
+     * emptied after every commit - keeping the already stored entities in it inserted them again and again.
+     */
+    private <E extends Entity> boolean storeAllInBatches(Collection<? extends E> entities, int commitEvery, boolean replace) {
+        if (commitEvery < 1) {
+            throw new DaobabException("commitEvery has to be at least 1, got %s", commitEvery);
+        }
+        List<E> batch = new ArrayList<>(commitEvery);
+        for (E entity : entities) {
+            batch.add(entity);
+            if (batch.size() == commitEvery) {
+                storeAll(batch, replace);
+                batch.clear();
+            }
+        }
+        if (!batch.isEmpty()) {
+            storeAll(batch, replace);
+        }
         return true;
     }
 
-    default <E extends Entity> boolean replaceAll(Collection<? extends E> entities, int commitEvery) {
-        Collection<E> sub = new ArrayList<>();
-        entities.forEach(entity -> {
-            sub.add(entity);
-            if (sub.size() > commitEvery) {
-                replaceAll(sub);
+    private <E extends Entity> void storeEach(QueryTarget target, Collection<? extends E> entities, boolean replace) {
+        for (E entity : entities) {
+            DataBaseQueryInsert<E> queryInsert = new DataBaseQueryInsert<>(target, entity);
+            if (replace) {
+                queryInsert.setMode(DataBaseQueryInsert.MODE_REPLACE);
             }
-        });
-        return replaceAll(sub);
+            queryInsert.execute(false);
+        }
     }
 
     default <E extends PrimaryKey<E, F, ?>, F> DataBaseQueryUpdate<E> update(E entity) {
