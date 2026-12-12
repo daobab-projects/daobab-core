@@ -2,306 +2,114 @@ package io.daobab.target.buffer.nonheap;
 
 import io.daobab.creation.PlateCreator;
 import io.daobab.error.DaobabException;
-import io.daobab.model.*;
-import io.daobab.query.base.Query;
-import io.daobab.target.buffer.nonheap.access.field.BitField;
-import io.daobab.target.buffer.nonheap.access.index.BitIndex;
-import io.daobab.target.buffer.nonheap.index.BitBufferIndexBase;
-import io.daobab.target.buffer.query.*;
+import io.daobab.model.Entity;
+import io.daobab.model.Plate;
+import io.daobab.model.TableColumn;
+import io.daobab.target.buffer.nonheap.codec.CodecRegistry;
+import io.daobab.target.buffer.query.BufferQueryEntity;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.buffer.single.EntityList;
 import io.daobab.target.buffer.single.PlateBuffer;
 import io.daobab.target.buffer.single.Plates;
 import io.daobab.target.buffer.transaction.OpenedTransactionBufferTarget;
 import io.daobab.target.protection.OperationType;
-import io.daobab.transaction.Propagation;
 
-import java.nio.ByteBuffer;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
+ * Plates - rows of columns, possibly of several entities - kept off the Java heap (see {@link NonHeapBuffer}). The
+ * columns are those of the first plate.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class NonHeapPlates extends NonHeapBuffer<Plate> {
 
+    private static final int DEFAULT_CAPACITY = 16;
+
     public NonHeapPlates(List<Plate> plates) {
-        this(plates, new BitFieldRegistry());
+        this(plates, new CodecRegistry());
     }
 
-    public NonHeapPlates(List<Plate> plates, BitFieldRegistry bitFieldRegistry) {
-        this(plates == null || plates.isEmpty() ? null : plates.getFirst(), plates == null ? 8 : plates.size(), bitFieldRegistry);
-        if (plates != null) {
-            plates.forEach(this::add);
+    public NonHeapPlates(List<Plate> plates, CodecRegistry codecs) {
+        this(shapeOf(plates), Math.max(DEFAULT_CAPACITY, plates.size()), codecs);
+        addAll(plates);
+    }
+
+    /**
+     * An empty buffer of plates of the plate's columns (the plate is not added).
+     */
+    public NonHeapPlates(Plate plate) {
+        this(plate, new CodecRegistry());
+    }
+
+    /**
+     * An empty buffer of plates of the plate's columns (the plate is not added), with the codecs of the registry.
+     */
+    public NonHeapPlates(Plate plate, CodecRegistry codecs) {
+        this(plate, DEFAULT_CAPACITY, codecs);
+    }
+
+    /**
+     * An empty buffer of plates of the plate's columns (the plate is not added), sized for {@code capacity} rows.
+     */
+    public NonHeapPlates(Plate plate, int capacity, CodecRegistry codecs) {
+        super(plate.columns(), codecs, capacity);
+    }
+
+    private static Plate shapeOf(List<Plate> plates) {
+        if (plates == null || plates.isEmpty()) {
+            //it threw a NullPointerException
+            throw new DaobabException("An empty list does not tell the columns of its plates: use new NonHeapPlates(plate)");
         }
-
-        int columnNo = 0;
-        for (TableColumn tableColumn : columns) {
-            Optional<BitIndex> bb = bitFieldRegistry.createIndex(tableColumn, plates);
-            indexRepository[columnNo] = bb.orElse(null);
-            if (indexRepository[columnNo] != null) {
-                isIndexRepositoryEmpty = false;
-            }
-            columnNo++;
-        }
-    }
-
-    public NonHeapPlates(Plate entity) {
-        this(entity, 8, new BitFieldRegistry());
-    }
-
-    public NonHeapPlates(Plate entity, BitFieldRegistry bitFieldRegistry) {
-        this(entity, 8, bitFieldRegistry);
-    }
-
-    public NonHeapPlates(Plate entity, int capacity, BitFieldRegistry bitFieldRegistry) {
-        super(bitFieldRegistry);
-        adjustForCapacity(capacity);//1 << pageMaxCapacityBytes;
-        this.columns = getColumnsForTable(entity);
-        List<TableColumn> columns = getColumnsForTable(entity);
-        columnsOrder = new HashMap<>();
-        columnsPositionsQueue = new Integer[columns.size()];
-        bitFields = new BitField[columns.size()];
-        indexRepository = new BitBufferIndexBase[columns.size()];
-        int offsetCounter = 1;
-        int columnNo = 0;
-
-        for (TableColumn tableColumn : columns) {
-            Column<?, ?, ?> col = tableColumn.getColumn();
-
-            Optional<BitField<Object>> bitField = bitFieldRegistry.getBitFieldFor(tableColumn);
-            if (!bitField.isPresent()) {
-                throw new DaobabException(this, "Class %s is not registered in %s", col.getFieldClass(), bitFieldRegistry.getClass().getName());
-            }
-            bitFields[columnNo] = bitField.get();
-            int fieldSize = bitFields[columnNo].calculateSpace(tableColumn);
-
-            if (!bitFieldRegistry.mayBeBitBuffered(col)) {
-                throw new DaobabException("Column %s cannot be bitbuffered", col.getColumnName());
-//                columnsPositionsQueue[columnOrderIntoEntity] = null;
-//                columnOrderIntoEntity++;
-//                continue;
-            }
-
-            columnsPositionsQueue[columnNo] = offsetCounter;
-            columnsOrder.put(col.getColumnName(), columnNo);
-//            indexRepository[columnNo] = determineIndex(tableColumn);
-//            if (indexRepository[columnNo] != null) {
-//                isIndexRepositoryEmpty = false;
-//            }
-            offsetCounter = offsetCounter + fieldSize;
-            columnNo++;
-        }
-        totalEntitySpace = offsetCounter;
-        pages = new ArrayList<>();
-        pages.add(ByteBuffer.allocateDirect(totalEntitySpace << pageMaxCapacityBytes));
-
-        totalBufferSize = pages.size() * (totalEntitySpace << pageMaxCapacityBytes);
-
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    public void remove(int position) {
-        int entityLocation = locations.get(position);
-        locations.remove(position);
-        //free the physical slot (not the logical position) so a later add can reuse it
-        removed.add(entityLocation);
-        additionalParameters.remove(entityLocation);
-        //the positions after the removed row moved down by one: the indexes are rebuilt before the next filtering
-        markIndexesStale();
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    public boolean add(Plate entity) {
-        int entityLocation = getNextFreeLocation();
-
-        int page = entityLocation >> pageMaxCapacityBytes;
-        int rowAtPage = entityLocation - (page << pageMaxCapacityBytes);
-
-        if (page > pages.size() - 1) {
-            pages.add(ByteBuffer.allocateDirect(totalEntitySpace << pageMaxCapacityBytes));
-        }
-
-        for (TableColumn tableColumn : getColumnsForTable(entity)) {
-            Column column = tableColumn.getColumn();
-            Integer pointer = columnsOrder.get(column.getColumnName());
-            Object value = column.getValueOf((RelatedTo) entity);
-            if (pointer == null) {
-                Map<String, Object> additionalValues = additionalParameters.getOrDefault(entityLocation, new HashMap<>());
-                additionalValues.put(column.toString(), value);
-                continue;
-            }
-            int posCol = rowAtPage * totalEntitySpace + columnsPositionsQueue[pointer];
-
-            pages.get(page).position(0);
-            bitFields[pointer].writeValue(pages.get(page), posCol, value);
-        }
-        //the indexes do not know the new row: they are rebuilt before the next filtering
-        markIndexesStale();
-
-        mergeIfNecessary();
-
-        return true;
+        return plates.getFirst();
     }
 
     @Override
-    public Plate getPlate(int i, Collection<TableColumn> chosenColumns) {
-        Plate rv = PlateCreator.ofTableColumnList(chosenColumns);
-
-        int entityLocation = locations.get(i);
-        int page = entityLocation >> pageMaxCapacityBytes;
-        int rowAtPage = entityLocation - (page << pageMaxCapacityBytes);
-        int posEntity = rowAtPage * totalEntitySpace;
-        int cnt = 0;
-        for (TableColumn col : chosenColumns) {
-            Integer posCol = columnsPositionsQueue[cnt];
-            if (posCol == null) {
-                HashMap<String, Object> additionalValues = additionalParameters.get(entityLocation);
-                if (additionalValues != null) {
-                    rv.setValue(col, additionalValues.get(col.toString()));
-                }
-                cnt++;
-                continue;
-            }
-            pages.get(page).position(0);
-            rv.setValue(col, bitFields[cnt].readValue(pages.get(page), posEntity + posCol));
-            cnt++;
+    protected Object[] valuesOf(Plate plate) {
+        Object[] values = new Object[columns.size()];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = plate.getValue(columns.get(i).getColumn());
         }
-        return rv;
+        return values;
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    public Plate get(int i) {
-        Plate rv = PlateCreator.ofTableColumnList(columns);
-
-        int entityLocation = locations.get(i);
-        int page = entityLocation >> pageMaxCapacityBytes;
-        int rowAtPage = entityLocation - (page << pageMaxCapacityBytes);
-        int posEntity = rowAtPage * totalEntitySpace;
-        int cnt = 0;
-        ByteBuffer pageBuffer = pages.get(page);
-        for (TableColumn tableColumn : columns) {
-            Column column = tableColumn.getColumn();
-            Integer posCol = columnsPositionsQueue[cnt];
-            if (posCol == null) {
-                HashMap<String, Object> additionalValues = additionalParameters.get(entityLocation);
-                if (additionalValues != null) {
-                    rv = (Plate) column.setValue((RelatedTo) rv, additionalValues.get(column.toString()));
-                }
-                cnt++;
-                continue;
-            }
-            pageBuffer.position(0);
-            rv = (Plate) column.setValue((RelatedTo) rv, bitFields[cnt].readValue(pageBuffer, posEntity + posCol));
-            cnt++;
-        }
-        return rv;
-    }
-
-    public List<Plate> finalFilter(Query<?, ?, ?> query) {
-        List<Integer> ids = finalFilter(filterByIndexes(null, query.getWhereWrapper()), query);
-        List<Plate> rv = new NonHeapPlateList(this, ids, query.getFields());
-        return rv;
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
     @Override
-    public <E extends Entity> E readEntity(BufferQueryEntity<E> query) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
-        getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        Query q = query;
-        return (E) firstOrNull(finalFilter(q));
+    protected Plate rowOf(Object[] values) {
+        Plate plate = PlateCreator.ofTableColumnList(columns);
+        for (int i = 0; i < values.length; i++) {
+            plate.setValue(columns.get(i), values[i]);
+        }
+        return plate;
+    }
+
+    @Override
+    protected Plates platesOf(List<Plate> rows) {
+        return new PlateBuffer(rows);
     }
 
     @SuppressWarnings("unchecked")
     @Override
-    public <E1 extends Entity> Entities<E1> readEntityList(BufferQueryEntity<E1> query) {
+    public <E extends Entity> E readEntity(BufferQueryEntity<E> query) {
+        Entities<E> entities = readEntities(query, 1);
+        return entities.isEmpty() ? null : entities.getFirst();
+    }
+
+    @Override
+    public <E extends Entity> Entities<E> readEntityList(BufferQueryEntity<E> query) {
+        return readEntities(query, 0);
+    }
+
+    private <E extends Entity> Entities<E> readEntities(BufferQueryEntity<E> query, int maxRows) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        Query<E1, ?, ?> q = query;
-        List<Plate> list = finalFilter(q);
-        return new EntityList<>((List<E1>) list.stream()
-                .map(p -> p.toEntity((Class<Entity>) query.getEntityClass(), query.getFields()))
-                .collect(Collectors.toList()), query.getEntityClass());
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    @Override
-    public <E extends Entity, F> F readField(BufferQueryField<E, F> query) {
-        getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        BufferQueryField q = query;
-        return (F) firstOrNull(finalFilterField(q));
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    @Override
-    public <E extends Entity, F> List<F> readFieldList(BufferQueryField<E, F> query) {
-        getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        BufferQueryField q = query;
-
-        long start = System.currentTimeMillis();
-        List<F> list = finalFilterField(q);
-        long stop = System.currentTimeMillis();
-
-        return list;
-    }
-
-    @Override
-    public Plate readPlate(BufferQueryPlate query) {
-        getAccessProtector().removeViolatedInfoColumns(query.getFields(), OperationType.READ);
-        return firstOrNull(readPlateList(query));
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    @Override
-    public Plates readPlateList(BufferQueryPlate query) {
-        getAccessProtector().removeViolatedInfoColumns(query.getFields(), OperationType.READ);
-        Query q = query;
-        List<Integer> ids = finalFilter(filterByIndexes(null, query.getWhereWrapper()), q);
-
-        List<TableColumn> col = query.getFields();
-        List<TableColumn> col2 = new ArrayList<>(col.size());
-        for (TableColumn c : col) {
-            col2.add(c);
+        List<Plate> plates = reading(() -> rowsAt(select(query, maxRows)));
+        //the entities of the plates' cells (a plate used to be returned cast to the entity)
+        List<E> entities = new ArrayList<>(plates.size());
+        for (Plate plate : plates) {
+            entities.add(plate.toEntity(query.getEntityClass(), query.getFields()));
         }
-        NonHeapPlateList rv = new NonHeapPlateList(this, ids, col2);
-        return new PlateBuffer(rv);
-    }
-
-    @Override
-    public <E extends Entity> int delete(BufferQueryDelete<E> query, boolean transaction) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        return 0;
-    }
-
-    @Override
-    public <E extends Entity> int update(BufferQueryUpdate<E> query, boolean transaction) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-        return 0;
-    }
-
-    @Override
-    public <E extends Entity> E insert(BufferQueryInsert<E> query, boolean transaction) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-        return null;
-    }
-
-    @Override
-    public <E extends Entity> int delete(BufferQueryDelete<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        return 0;
-    }
-
-    @Override
-    public <E extends Entity> int update(BufferQueryUpdate<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-        return 0;
-    }
-
-    @Override
-    public <E extends Entity> E insert(BufferQueryInsert<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-        return null;
+        return new EntityList<>(entities, query.getEntityClass());
     }
 
     @Override
@@ -309,14 +117,10 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
         return null;
     }
 
-    @Override
-    public List<Entity> getTables() {
-        return Collections.emptyList();
+    /**
+     * The columns of the buffered plates.
+     */
+    public List<TableColumn> getColumns() {
+        return columns;
     }
-
-    @Override
-    public boolean isTransactionActive() {
-        return false;
-    }
-
 }

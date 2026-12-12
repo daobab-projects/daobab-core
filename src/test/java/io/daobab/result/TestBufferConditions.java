@@ -13,6 +13,7 @@ import io.daobab.test.dao.table.Film;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +42,7 @@ class TestBufferConditions implements SakilaTables, QueryWhisperer {
                     .setFilmId(i)
                     .setTitle(titles[i - 1])
                     .setReleaseYear(LocalDateTime.of(2020, 1, i, 12, 0))
+                    .setLastUpdate(Timestamp.valueOf("2020-01-0" + i + " 10:00:00"))
                     .setRentalRate(new BigDecimal(rates[i - 1])));
         }
         films.add(new Film().setFilmId(6));
@@ -82,6 +84,25 @@ class TestBufferConditions implements SakilaTables, QueryWhisperer {
 
         assertEquals(Set.of(4, 5), idsEverywhere(w -> w.greater(tabFilm.colReleaseYear(), third)));
         assertEquals(Set.of(1, 2, 3), idsEverywhere(w -> w.lessOrEqual(tabFilm.colReleaseYear(), third)));
+    }
+
+    @Test
+    void aTimestampIsComparedAsItIs() {
+        //the heap and the plates shifted the row's timestamp (not the condition's) by the default time zone's offset,
+        //so a row did not equal its own value and a range was off by the offset
+        Timestamp third = Timestamp.valueOf("2020-01-03 10:00:00");
+
+        assertEquals(Set.of(3), idsEverywhere(w -> w.equal(tabFilm.colLastUpdate(), third)));
+        assertEquals(Set.of(1, 2, 4, 5), idsEverywhere(w -> w.notEqual(tabFilm.colLastUpdate(), third)));
+        assertEquals(Set.of(4, 5), idsEverywhere(w -> w.greater(tabFilm.colLastUpdate(), third)));
+        assertEquals(Set.of(1, 2, 3), idsEverywhere(w -> w.lessOrEqual(tabFilm.colLastUpdate(), third)));
+    }
+
+    @Test
+    void aNumberEqualsByValue() {
+        assertEquals(Set.of(1), idsEverywhere(w -> w.equal(tabFilm.colRentalRate(), new BigDecimal("1.5"))));
+        assertEquals(Set.of(3), idsEverywhere(w -> w.equal(tabFilm.colRentalRate(), new BigDecimal("2.50"))));
+        assertEquals(Set.of(2, 3), idsEverywhere(w -> w.inFields(tabFilm.colRentalRate(), List.of(new BigDecimal("2.0"), new BigDecimal("2.5")))));
     }
 
     @Test

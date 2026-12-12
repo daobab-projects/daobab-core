@@ -187,23 +187,44 @@ importing another type, add its name to both lists.
 
 ## In-memory queries (`io.daobab.target.buffer`, `io.daobab.result`)
 
-The same WHERE is answered by **three predicate builders**, which must agree: heap `EntityList`
-(`GeneralWhereAnd`), `PlateBuffer` (`GeneralWhereAndPlate`) and the off-heap `NonHeapEntities`/`NonHeapPlates`
-(their `BitIndex` per column first, then `GeneralBitFieldWhereAnd` with the `result/predicate/comparable` and
-`time` predicates for the conditions the index left). `TestBufferConditions` runs every case on all three (and on an indexed heap).
+The heap `EntityList`, the `PlateBuffer` and the off-heap `NonHeapEntities`/`NonHeapPlates` answer a WHERE with
+**one predicate builder**: `GeneralWhereAnd<R>`/`GeneralWhereOr<R>`, which reads a row's values through `RowValues<R>`
+(an entity, a plate, an off-heap row position) and tests each condition with `ValuePredicates.of(operator, value)`.
+`TestBufferConditions` runs every case on all of them (and on an indexed heap); `TestNonHeapMatchesHeap` compares
+random clauses off and on the heap.
 
 - **One order**: `OrderComparator.compareAscending` is both the ORDER BY order and the GT/GTEQ/LT/LTEQ rule
-  (`MatchOrdered`): texts case-insensitively, numbers by value across their types, date/time types by their own
-  `compareTo`, enums and UUIDs by their text. EQ stays case-sensitive; an IN list compares numbers by value (`InValues`).
+  (`MatchOrdered`, for every type): texts case-insensitively, numbers by value across their types, date/time types by
+  their own `compareTo`, enums and UUIDs by their text. EQ stays case-sensitive for texts and compares numbers by value
+  and dates by their time (`NumberMatchEQ`, `DateMatchEQ` - no time-zone shift); an IN list compares numbers by value
+  (`InValues`).
 - **Nulls** match only IS NULL - NOT EQ and NOT IN included, as in SQL.
 - `RowOrdering.orderAndLimit` is the shared ORDER BY + LIMIT: keys read once, stable (ties keep the buffer order), a
   bounded heap for a small limit; it returns a new list. A `findOne` passes `maxRows = 1`, so an unordered scan stops
   at its row.
-- Off heap, a condition goes into `skipSteps` (left out by the predicates) **only** when the index answered it
-  (`BitBufferIndexBase.supports`); the index rows are put back in buffer order (`NonHeapBuffer.inRowOrder`).
 - `not()` is `NOT a AND NOT b`: each condition by its complementary operator (`Operator.negated()`, so a null matches
   neither side, as in SQL), an inner clause under a NOT negated as a whole. The heap indexes (`calculateIndexes()`)
   are not used for a NOT clause. `SqlProducer.whereToExpression` renders it the same way: `not (a) and not (b)`.
+
+### Off heap (`io.daobab.target.buffer.nonheap`)
+
+- `RowStore`: fixed-width row slots (a null bitmap, then one field per column) in direct `ByteBuffer` pages
+  (`memory.RowPages`, doubling up to 64 MiB, so growing never copies rows); variable-width values (texts as UTF-8,
+  decimals with their scale, `byte[]`, ...) live outside the row in `memory.ValuePages`, the row keeping address +
+  length, and are compacted when removed rows' bytes outweigh the live ones. Only absolute `ByteBuffer` access
+  (no `position()`), behind the `memory.Memory` interface - the seam for a future `MemorySegment` backend.
+- `codec`: sealed `ColumnCodec<T>` = `FixedWidthCodec` | `VariableWidthCodec`; built-ins in `Codecs`, looked up by
+  exact class in `CodecRegistry` (enums by ordinal automatically; `register(type, codec)` for anything else). Nulls
+  never reach a codec. The registry replaces the former `BitFieldRegistry`/`BitField*`/`BitArray*`/`BitIndex*`.
+- `ColumnIndex`: built lazily on the first query whose condition on the column it answers (`answers()` - an ordered
+  type, an operator other than LIKE, a value of the column's kind), dropped by any add/remove. It is a permutation of
+  the row positions sorted by `compareAscending` (no copy of the values) and answers with **exactly** the rows
+  `ValuePredicates` matches: a range is a slice, EQ/IN a binary search plus the predicate on the equal-order run.
+- `NonHeapBuffer.candidates()` combines the answers into `Candidates(rows, exact)`: AND intersects, OR needs every
+  condition answered, NOT takes complements (of an inner clause only when that one is exact). An exact answer is not
+  tested again; otherwise the whole WHERE runs on the candidate rows, visited in row order.
+- Thread-safe: queries hold a read lock and return materialized rows; `add`/`remove` take the write lock.
+- Functions (aggregates) see every row matching the WHERE; the query's ORDER BY/LIMIT apply to their result.
 
 ## Build & test
 
