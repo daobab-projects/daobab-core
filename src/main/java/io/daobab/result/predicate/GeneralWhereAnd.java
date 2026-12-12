@@ -13,6 +13,7 @@ import java.sql.Timestamp;
 import java.util.*;
 import java.util.function.Predicate;
 
+import static io.daobab.statement.where.base.WhereBase.NOT;
 import static io.daobab.statement.where.base.WhereBase.OR;
 
 /**
@@ -91,16 +92,20 @@ public class GeneralWhereAnd<E> implements WherePredicate<E> {
 
         Operator relation = wrapper.getRelationForPointer(i);
 
+        //A NOT clause is NOT a AND NOT b: each of its expressions negated. It used to be read as an AND.
+        boolean negated = NOT.equals(wrapper.getRelationBetweenExpressions());
         //if Where has a second Where inside...
         Where where = wrapper.getInnerWhere(i);
         if (where != null) {
             Where wrval = (Where) valueFromWrapper;
             String innerRelation = wrval.getRelationBetweenExpressions();
-            if (OR.equals(innerRelation)) {
-                return new GeneralWhereOr<>(wrval, null);
-            }
-            //for AND and NOT
-            return new GeneralWhereAnd<>(wrval, null);
+            //an AND, an OR or a NOT clause (which negates its own expressions); under a NOT it is negated as a whole
+            Predicate<Object> clause = OR.equals(innerRelation) ? new GeneralWhereOr<>(wrval, null) : new GeneralWhereAnd<>(wrval, null);
+            return negated ? clause.negate() : clause;
+        }
+        if (negated && relation != null) {
+            //by the complementary operator (NOT x = 1 is x <> 1), so that, as in SQL, a null matches neither
+            relation = relation.negated();
         }
 
 
@@ -145,6 +150,13 @@ public class GeneralWhereAnd<E> implements WherePredicate<E> {
             return new MatchNotEQ(valueFromWrapper);
         } else if (Operator.LIKE.equals(relation)) {
             return new MatchLike(valueFromWrapper);
+        } else if (Operator.NOT_LIKE.equals(relation)) {
+            //fell through to AlwaysFalse: a NOT LIKE matched no row
+            return new MatchNotLike(valueFromWrapper);
+        } else if (MatchOrdered.handles(relation)) {
+            //a text, a LocalDate, an Instant, ... - only numbers and java.util.Dates were compared, so such a
+            //condition matched no row
+            return new MatchOrdered(relation, valueFromWrapper);
         }
 
 

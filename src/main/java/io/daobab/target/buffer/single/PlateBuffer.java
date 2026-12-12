@@ -6,7 +6,9 @@ import io.daobab.error.BufferedOperationAllowedOnlyForSingleEntityColumns;
 import io.daobab.model.*;
 import io.daobab.query.base.Query;
 import io.daobab.statement.condition.Limit;
-import io.daobab.statement.condition.base.OrderComparatorPlate;
+import io.daobab.statement.condition.base.OrderDirection;
+import io.daobab.statement.condition.base.OrderField;
+import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.target.buffer.function.BufferFunctionManager;
 import io.daobab.target.buffer.nonheap.PlateBufferIndexed;
 import io.daobab.target.buffer.query.*;
@@ -23,6 +25,7 @@ import io.daobab.transaction.Propagation;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -172,13 +175,20 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
             //so applying it again here would skip the offset a second time
             return this;
         }
-        if (size() <= 1) {
-            return limit(query);
+        //each row's order values are read once and a small limit keeps only the rows it needs (RowOrdering)
+        @SuppressWarnings("rawtypes")
+        List<OrderField> orderFields = query.getOrderBy().toOrderFieldList();
+        List<Function<Plate, Object>> readers = new ArrayList<>(orderFields.size());
+        boolean[] ascending = new boolean[orderFields.size()];
+        for (int k = 0; k < orderFields.size(); k++) {
+            @SuppressWarnings("unchecked")
+            OrderField<?, ?, RelatedTo> orderField = orderFields.get(k);
+            readers.add(plate -> plate.getValue(orderField.getField()));
+            ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
         }
-        PlateBuffer copy = new PlateBuffer(this);
-        OrderComparatorPlate comparator = new OrderComparatorPlate(query.getOrderBy().toOrderFieldList());
-        copy.sort(comparator);
-        return copy.limit(query);
+        Limit limit = query.getLimit();
+        return new PlateBuffer(RowOrdering.orderAndLimit(this, readers, ascending,
+                limit == null ? 0 : limit.getOffset(), limit == null ? 0 : limit.getLimit()));
     }
 
     @Override

@@ -1,7 +1,9 @@
 package io.daobab.target.buffer.nonheap.access.index;
 
 import io.daobab.model.TableColumn;
+import io.daobab.result.predicate.InValues;
 import io.daobab.statement.condition.Operator;
+import io.daobab.statement.condition.base.OrderComparator;
 import io.daobab.target.buffer.nonheap.access.array.BitArrayBaseNotNull;
 import io.daobab.target.buffer.nonheap.access.array.BitArrayUnsignedIntegerNotNull;
 import io.daobab.target.buffer.nonheap.access.array.BitArrayUnsignedIntegerShortNotNull;
@@ -10,7 +12,9 @@ import io.daobab.target.buffer.nonheap.index.BitBufferIndexBase;
 import io.daobab.target.buffer.nonheap.index.BitBufferIndexCounterBase;
 
 import java.nio.ByteBuffer;
+import java.time.temporal.TemporalAccessor;
 import java.util.*;
+import java.util.stream.IntStream;
 
 /**
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
@@ -148,9 +152,8 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
     }
 
     public int countGet(K key) {
-        int keyPositionInQueue = keysQueue.get(key);
-        KeyLengthPosition<K> klp = keysArray[keyPositionInQueue];
-        return klp.getLength();
+        Integer keyPositionInQueue = keysQueue.get(key);
+        return keyPositionInQueue == null ? 0 : keysArray[keyPositionInQueue].getLength();
     }
 
     public static Integer[] flattenList(List<Integer[]> a2) {
@@ -220,35 +223,15 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
 //        return createSubIndex((I) this, tableColumn, subKeys, includeNulls);
 //    }
 
+    /**
+     * The rows holding the key - none for a key the index does not hold (unboxing its missing position threw a
+     * NullPointerException).
+     */
     public Integer[] get(K key) {
-        int keyPositionInQueue = keysQueue.get(key);
-        KeyLengthPosition<K> klp = keysArray[keyPositionInQueue];
-        Integer[] readTo = new Integer[klp.getLength()];
-        bitIntArray.readValueListWithLength(byteBuffer, readTo, klp.getPosition(), klp.getLength());
-        return readTo;
+        Integer keyPositionInQueue = keysQueue.get(key);
+        return keyPositionInQueue == null ? new Integer[0] : get(keysArray[keyPositionInQueue]);
     }
 
-    public int countSubValues(K fromKey, boolean fromInclusive, K toKey, boolean toInclusive) {
-        int fromKeyNo = keysQueue.get(fromKey);
-        int toKeyNo = keysQueue.get(toKey);
-        if (!fromInclusive) {
-            fromKeyNo++;
-        }
-        if (toInclusive) {
-            toKeyNo++;
-        }
-
-        fromKeyNo = Math.max(0, fromKeyNo);
-        toKeyNo = Math.min(keysLength - 1, toKeyNo);
-
-        int count = 0;
-
-        for (int i = fromKeyNo; i < toKeyNo; i++) {
-            count += countGet(keysArray[i]);
-        }
-
-        return count;
-    }
 
     public Integer[] get(KeyLengthPosition<K> klp) {
         Integer[] readTo = new Integer[klp.getLength()];
@@ -284,30 +267,6 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
         return flattenList(rv);
     }
 
-    public Integer countFilter(Operator operator, K... keys) {
-        int counter = 0;
-
-        if (Operator.IN.equals(operator)) {
-            for (K indexKey : getKeys()) {
-                for (K key : keys) {
-                    if (bitKeyField.comparator().compare(indexKey, key) == 0) {
-                        counter += countGet(indexKey);
-                    }
-                }
-            }
-
-        } else if (Operator.NOT_IN.equals(operator)) {
-            for (K indexKey : getKeys()) {
-                for (K key : keys) {
-                    if (bitKeyField.comparator().compare(indexKey, key) == 0) {
-                        continue;
-                    }
-                    counter += countGet(indexKey);
-                }
-            }
-        }
-        return counter;
-    }
 
     public int countGetValuesForKeys(List<K> keys) {
         return keys.stream()
@@ -317,100 +276,9 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
                 .sum();
     }
 
-    @SuppressWarnings("unchecked")
-    public Integer countFilter(Operator operator, Object key1) {
-        K key = (K) key1;
-        switch (operator) {
-            case IN:
-            case EQ: {
-                return countGet(key);
-            }
-
-            case NOT_EQ: {
-                return countFilterNegative(Operator.EQ, key);
-            }
-            case NOT_IN: {
-                return countFilterNegative(Operator.IN, key);
-            }
-            case GT: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, lastKey()) > 0) ? 0 : countSubValues(key, false, lastKey(), true);
-            }
-            case GTEQ: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, lastKey()) > 0) ? 0 : countSubValues(key, true, lastKey(), true);
-            }
-            case LT: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, firstKey()) < 0) ? 0 : countSubValues(firstKey(), true, key, false);
-            }
-            case LTEQ: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, firstKey()) < 0) ? 0 : countSubValues(firstKey(), true, key, true);
-            }
-            case IS_NULL: {
-                return countGetNullValues();
-            }
-            case NOT_NULL: {
-                return countAllValues();
-            }
-            default:
-                return 0;
-        }
-    }
-
-    public Integer[] subValues(K fromKey, boolean fromInclusive, K toKey, boolean toInclusive) {
-        int fromKeyNo = keysQueue.get(fromKey);
-        int toKeyNo = keysQueue.get(toKey);
-        if (!fromInclusive) {
-            fromKeyNo++;
-        }
-        if (toInclusive) {
-            toKeyNo++;
-        }
-
-        fromKeyNo = Math.max(0, fromKeyNo);
-        //toKeyNo is the exclusive upper bound of the loop below (it reads up to index toKeyNo-1), so it must be
-        //allowed to reach keysLength - clamping to keysLength-1 dropped the last (maximum) key from the range
-        toKeyNo = Math.min(keysLength, toKeyNo);
-
-        Integer[][] rv = new Integer[toKeyNo - fromKeyNo][];
-        for (int i = 0; i < toKeyNo - fromKeyNo; i++) {
-            rv[i] = get(keysArray[fromKeyNo + i]);
-        }
-
-        return flatten(rv);
-    }
 
 
-    @SuppressWarnings("unchecked")
-    public Integer countFilterNegative(Operator operator, Object key1) {
-        K key = (K) key1;
-        switch (operator) {
-            case IN:
-            case EQ: {
-                List<K> keys = new ArrayList<>(getKeys());
-                keys.remove(key);
-                return countGetValuesForKeys(keys);
-            }
-            case GT: {
-                return countFilter(Operator.LTEQ, key);
-            }
-            case GTEQ: {
-                return countFilter(Operator.LT, key);
-            }
-            case LT: {
-                return countFilter(Operator.GTEQ, key);
-            }
-            case LTEQ: {
-                return countFilter(Operator.GT, key);
-            }
-            case IS_NULL: {
-                return countFilter(Operator.NOT_NULL, key);
-            }
-            case NOT_NULL: {
-                return countFilter(Operator.IS_NULL, key);
-            }
-            default:
-                return 0;
-        }
-    }
+
 
     /**
      * Not supported: a bit index is written once into its own off-heap buffer. It used to do nothing, silently, so the
@@ -444,102 +312,197 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
         return flatten(rv);
     }
 
+    /**
+     * The operators the index answers by itself; any other one (a LIKE, ...) is left to the row predicates. The
+     * index used to answer such an operator with no row, and as its condition was then skipped, the query matched
+     * nothing.
+     */
+    @Override
+    public boolean supports(Operator operator) {
+        return switch (operator) {
+            case EQ, NOT_EQ, IN, NOT_IN, GT, GTEQ, LT, LTEQ, IS_NULL, NOT_NULL -> true;
+            default -> false;
+        };
+    }
+
+    @Override
     public Integer[] filter(Operator operator, K... keys) {
-        List<Integer[]> rv = new ArrayList<>();
-
-        if (Operator.IN.equals(operator)) {
-            for (K indexKey : getKeys()) {
-                for (K key : keys) {
-                    if (bitKeyField.comparator().compare(indexKey, key) == 0) {
-                        rv.add(get(indexKey));
-                    }
-                }
-            }
-
-        } else if (Operator.NOT_IN.equals(operator)) {
-            for (K indexKey : getKeys()) {
-                for (K key : keys) {
-                    if (bitKeyField.comparator().compare(indexKey, key) == 0) {
-                        continue;
-                    }
-                    rv.add(get(indexKey));
-                }
-            }
+        if (Operator.IN.equals(operator) || Operator.NOT_IN.equals(operator)) {
+            return filter(operator, (Object) Arrays.asList(keys));
         }
-//        return rv;
-        return flattenList(rv);
+        return keys.length == 1 ? filter(operator, (Object) keys[0]) : new Integer[0];
     }
 
-    @SuppressWarnings("unchecked")
-    public Integer[] filter(Operator operator, Object key1) {
-        K key = (K) key1;
-
-        switch (operator) {
-            case IN:
-            case EQ: {
-                return get(key);
-            }
-            case NOT_EQ: {
-                return filterNegative(Operator.EQ, key);
-            }
-            case NOT_IN: {
-                return filterNegative(Operator.IN, key);
-            }
-
-            case GT: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, lastKey()) > 0) ? new Integer[0] : subValues(key, false, lastKey(), true);
-            }
-            case GTEQ: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, lastKey()) > 0) ? new Integer[0] : subValues(key, true, lastKey(), true);
-            }
-            case LT: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, firstKey()) < 0) ? new Integer[0] : subValues(firstKey(), true, key, false);
-            }
-            case LTEQ: {
-                return (isEmpty() || bitKeyField.comparator().compare(key, firstKey()) < 0) ? new Integer[0] : subValues(firstKey(), true, key, true);
-            }
-            case IS_NULL: {
-                return getNullValues();
-            }
-            case NOT_NULL: {
-                return allValues();
-            }
-            default:
-                return new Integer[0];
+    public Integer countFilter(Operator operator, K... keys) {
+        if (Operator.IN.equals(operator) || Operator.NOT_IN.equals(operator)) {
+            return countFilter(operator, (Object) Arrays.asList(keys));
         }
+        return keys.length == 1 ? countFilter(operator, (Object) keys[0]) : 0;
     }
 
-    @SuppressWarnings("unchecked")
-    public Integer[] filterNegative(Operator operator, Object key1) {
-        K key = (K) key1;
-        switch (operator) {
-            case IN:
-            case EQ: {
-                List<K> keys = new ArrayList<>(getKeys());
-                keys.remove(key);
-                return getValuesForKeys(keys);
+    /**
+     * The rows matching the condition, key by key. It follows the row predicates: a text compares as ORDER BY
+     * compares it ({@link OrderComparator#compareAscending}), numbers in a list by value
+     * ({@link InValues}), and a null value or a null row matches nothing but {@code IS NULL}.
+     */
+    @Override
+    public Integer[] filter(Operator operator, Object value) {
+        return switch (operator) {
+            case IS_NULL -> getNullValues();
+            case NOT_NULL -> allValues();
+            default -> valuesAt(keyPositions(operator, value));
+        };
+    }
+
+    /**
+     * The rows not matching the condition, nulls aside - its complementary operator's rows.
+     */
+    @Override
+    public Integer[] filterNegative(Operator operator, Object value) {
+        return filter(operator.negated(), value);
+    }
+
+    @Override
+    public Integer countFilter(Operator operator, Object value) {
+        return switch (operator) {
+            case IS_NULL -> countGetNullValues();
+            case NOT_NULL -> countAllValues();
+            default -> {
+                int count = 0;
+                for (int position : keyPositions(operator, value)) {
+                    count += keysArray[position].getLength();
+                }
+                yield count;
             }
-            case GT: {
-                return filter(Operator.LTEQ, key);
-            }
-            case GTEQ: {
-                return filter(Operator.LT, key);
-            }
-            case LT: {
-                return filter(Operator.GTEQ, key);
-            }
-            case LTEQ: {
-                return filter(Operator.GT, key);
-            }
-            case IS_NULL: {
-                return filter(Operator.NOT_NULL, key);
-            }
-            case NOT_NULL: {
-                return filter(Operator.IS_NULL, key);
-            }
-            default:
-                return new Integer[0];
+        };
+    }
+
+    @Override
+    public Integer countFilterNegative(Operator operator, Object value) {
+        return countFilter(operator.negated(), value);
+    }
+
+    /**
+     * The positions in {@link #keysArray} of the keys the condition selects, ascending. A value the index does not
+     * hold selects what it should: a NOT EQ every key, a GT the keys above it (both threw a NullPointerException), an
+     * IN list the keys on it (the whole list was cast to a key - a ClassCastException), a NOT IN the keys on none of
+     * it (it took a key unless it equalled every value on the list).
+     */
+    private int[] keyPositions(Operator operator, Object value) {
+        if (value == null || isEmpty()) {
+            return new int[0];
         }
+        return switch (operator) {
+            case EQ -> equalPositions(value);
+            case NOT_EQ -> complement(equalPositions(value));
+            case IN -> inPositions(value);
+            case NOT_IN -> complement(inPositions(value));
+            case GT, GTEQ, LT, LTEQ -> rangePositions(operator, value);
+            default -> new int[0];
+        };
+    }
+
+    private int[] equalPositions(Object value) {
+        if (!getKeyAt(0).getClass().isInstance(value)) {
+            //another type (a Long for an Integer column): compared by value, as an IN list compares
+            return inPositions(value);
+        }
+        Integer position = keysQueue.get(value);
+        return position == null ? new int[0] : new int[]{position};
+    }
+
+    private int[] inPositions(Object value) {
+        Collection<?> values = value instanceof Collection<?> collection ? collection : List.of(value);
+        Class<?> keyClass = getKeyAt(0).getClass();
+        if (values.size() < keysLength / 8 && values.stream().allMatch(keyClass::isInstance)) {
+            //a short list of the index's own type: each value is looked up
+            return values.stream()
+                    .map(keysQueue::get)
+                    .filter(Objects::nonNull)
+                    .mapToInt(Integer::intValue)
+                    .distinct()
+                    .sorted()
+                    .toArray();
+        }
+        InValues in = new InValues(values);
+        return IntStream.range(0, keysLength).filter(position -> in.contains(getKeyAt(position))).toArray();
+    }
+
+    private int[] rangePositions(Operator operator, Object value) {
+        if (!orderedLikeTheKeys(value)) {
+            //a text: the index sorts it case-sensitively, the condition compares it ignoring the case - each key is
+            //compared
+            return IntStream.range(0, keysLength)
+                    .filter(position -> inRange(operator, OrderComparator.compareAscending(getKeyAt(position), value)))
+                    .toArray();
+        }
+        //the keys are sorted as the condition compares: the range is found by a binary search
+        return switch (operator) {
+            case GT -> IntStream.range(firstKeyAbove(value, false), keysLength).toArray();
+            case GTEQ -> IntStream.range(firstKeyAbove(value, true), keysLength).toArray();
+            case LT -> IntStream.range(0, firstKeyAbove(value, true)).toArray();
+            default -> IntStream.range(0, firstKeyAbove(value, false)).toArray();
+        };
+    }
+
+    private static boolean inRange(Operator operator, int comparison) {
+        return switch (operator) {
+            case GT -> comparison > 0;
+            case GTEQ -> comparison >= 0;
+            case LT -> comparison < 0;
+            default -> comparison <= 0;
+        };
+    }
+
+    /**
+     * Whether the keys are sorted in the order a condition compares the value in: numbers, dates and times of the
+     * index's own type (texts are not - the index sorts them case-sensitively).
+     */
+    private boolean orderedLikeTheKeys(Object value) {
+        return value.getClass() == getKeyAt(0).getClass() && (value instanceof Number || value instanceof Date
+                || value instanceof TemporalAccessor || value instanceof Boolean);
+    }
+
+    /**
+     * The position of the first key above the value - or equal to it too, when {@code orEqual}; the number of keys
+     * when there is none.
+     */
+    private int firstKeyAbove(Object value, boolean orEqual) {
+        int low = 0;
+        int high = keysLength;
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            int comparison = OrderComparator.compareAscending(getKeyAt(middle), value);
+            if (comparison > 0 || (orEqual && comparison == 0)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        return low;
+    }
+
+    private int[] complement(int[] positions) {
+        BitSet excluded = new BitSet(keysLength);
+        for (int position : positions) {
+            excluded.set(position);
+        }
+        return IntStream.range(0, keysLength).filter(position -> !excluded.get(position)).toArray();
+    }
+
+    private Integer[] valuesAt(int[] positions) {
+        int total = 0;
+        for (int position : positions) {
+            total += keysArray[position].getLength();
+        }
+        Integer[] rows = new Integer[total];
+        int index = 0;
+        for (int position : positions) {
+            Integer[] keyRows = get(keysArray[position]);
+            System.arraycopy(keyRows, 0, rows, index, keyRows.length);
+            index += keyRows.length;
+        }
+        return rows;
     }
 
 }

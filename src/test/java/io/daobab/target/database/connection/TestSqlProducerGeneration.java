@@ -10,6 +10,8 @@ import io.daobab.target.database.query.*;
 import io.daobab.target.database.query.base.DataBaseWhereAnd;
 import io.daobab.target.database.query.frozen.DaoParam;
 import io.daobab.target.database.query.frozen.FrozenDataBaseQueryField;
+import io.daobab.statement.where.WhereNot;
+import io.daobab.statement.where.WhereOr;
 import io.daobab.test.dao.Lang;
 import io.daobab.test.dao.SakilaTables;
 import io.daobab.test.dao.table.Film;
@@ -36,6 +38,11 @@ class TestSqlProducerGeneration implements SakilaTables {
 
     private String normalize(CharSequence sql) {
         return sql.toString().trim().replaceAll("\\s+", " ");
+    }
+
+    /** {@link #normalize} without the spaces just inside the brackets. */
+    private String compact(CharSequence sql) {
+        return normalize(sql).replace("( ", "(").replace(" )", ")");
     }
 
     private long placeholders(CharSequence sql) {
@@ -152,6 +159,59 @@ class TestSqlProducerGeneration implements SakilaTables {
         assertTrue(normalized.contains("ihs1.LANGUAGE_ID in ( select ihs1.LANGUAGE_ID from LANGUAGE ihs1 where ihs1.NAME = ?)"),
                 "unexpected sql: " + normalized);
         assertEquals(Arrays.asList("PG", "English"), mysql.toBoundSqlQuery(query).parameters());
+    }
+
+    @Test
+    void whereNotNegatesEachCondition() {
+        //a NOT clause is NOT a AND NOT b, as the buffers evaluate it: its conditions were joined by the bare NOT -
+        //"a = ? not b = ?", which no database accepts
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereNot(not -> not
+                        .equal(tabFilm.colLength(), 90)
+                        .equal(tabFilm.colLength(), 120));
+
+        assertEquals("select ihs1.TITLE from FILM ihs1 where not (ihs1.LENGTH = ?) and not (ihs1.LENGTH = ?)",
+                compact(query.toSqlQuery()));
+        assertEquals(Arrays.asList(90, 120), mysql.toBoundSqlQuery(query).parameters());
+    }
+
+    @Test
+    void aSingleNotConditionIsNegated() {
+        //it was rendered as the bare condition: the query selected exactly the rows it was to leave out
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereNot(not -> not.isNull(tabFilm.colTitle()));
+
+        assertEquals("select ihs1.TITLE from FILM ihs1 where not (ihs1.TITLE is NULL)", compact(query.toSqlQuery()));
+    }
+
+    @Test
+    void aNotClauseNestsBothWays() {
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereAnd(and -> and
+                        .greater(tabFilm.colLength(), 60)
+                        .and(new WhereNot().or(new WhereOr()
+                                .equal(tabFilm.colLength(), 90)
+                                .equal(tabFilm.colLength(), 120))));
+
+        assertEquals("select ihs1.TITLE from FILM ihs1 where ihs1.LENGTH > ? and (not ((ihs1.LENGTH = ? or ihs1.LENGTH = ?)))",
+                compact(query.toSqlQuery()));
+        assertEquals(Arrays.asList(60, 90, 120), mysql.toBoundSqlQuery(query).parameters());
+    }
+
+    @Test
+    void anInnerSelectIsJoinedToTheNextCondition() {
+        //the inner select left out the " and " after it: "... where ihs1.NAME = ?)ihs1.RATING = ?"
+        DataBaseQueryEntity<Film> query = mysql.select(tabFilm)
+                .whereAnd(and -> and
+                        .in(tabFilm.colLanguageId(), mysql.select(tabLanguage.colLanguageId())
+                                .whereEqual(tabLanguage.colName(), Lang.English))
+                        .equal(tabFilm.colRating(), "PG"));
+
+        String sql = compact(query.toSqlQuery());
+
+        assertTrue(sql.endsWith(" where ihs1.LANGUAGE_ID in (select ihs1.LANGUAGE_ID from LANGUAGE ihs1 where ihs1.NAME = ?)"
+                + " and ihs1.RATING = ?"), sql);
+        assertEquals(Arrays.asList("English", "PG"), mysql.toBoundSqlQuery(query).parameters());
     }
 
     //------------------------------------------------ order, group, union ------------------------------------------------

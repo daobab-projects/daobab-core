@@ -1,6 +1,8 @@
 package io.daobab.result.predicate;
 
 /**
+ * A {@code NOT IN} condition. A {@code null} row value does not match, as in SQL.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class MatchNotIN extends MatchIN {
@@ -11,6 +13,6 @@ public class MatchNotIN extends MatchIN {
 
     @Override
     public boolean test(Object valueFromEntityField) {
-        return !super.test(valueFromEntityField);
+        return valueFromEntityField != null && !super.test(valueFromEntityField);
     }
 }

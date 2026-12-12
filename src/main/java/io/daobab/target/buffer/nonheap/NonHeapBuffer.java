@@ -14,9 +14,9 @@ import io.daobab.result.predicate.GeneralBitFieldWhereOr;
 import io.daobab.statement.condition.Limit;
 import io.daobab.statement.condition.Operator;
 import io.daobab.statement.condition.Order;
-import io.daobab.statement.condition.base.OrderComparator;
 import io.daobab.statement.condition.base.OrderDirection;
 import io.daobab.statement.condition.base.OrderField;
+import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.statement.where.base.Where;
 import io.daobab.statement.where.base.WhereBase;
 import io.daobab.target.BaseTarget;
@@ -35,7 +35,9 @@ import io.daobab.transaction.Propagation;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static io.daobab.statement.where.base.WhereBase.*;
 
@@ -262,7 +264,7 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
     @Override
     public Plate readPlate(BufferQueryPlate query) {
         getAccessProtector().removeViolatedInfoColumns(query.getFields(), OperationType.READ);
-        return readPlateList(query).getFirst();
+        return firstOrNull(readPlateList(query));
     }
 
     @Override
@@ -322,20 +324,34 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
         return false;
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
     protected List<Integer> finalFilter(IndexedFilterResult rw, Query<?, ?, ?> query) {
+        return finalFilter(rw, query, 0);
+    }
+
+    /**
+     * The positions of the rows matching the query, ordered and cut by its LIMIT.
+     *
+     * @param maxRows at most this many rows ({@code 0} or less for all): a {@code findOne} stops the scan at its
+     *                row when there is no order, and keeps only the first row of an order instead of sorting them all
+     */
+    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
+    protected List<Integer> finalFilter(IndexedFilterResult rw, Query<?, ?, ?> query, int maxRows) {
         int counter = 0;
-        Integer[] pointers = rw == null ? null : rw.getPointers();
+        int[] pointers = rw == null || rw.getPointers() == null ? null : inRowOrder(rw.getPointers());
         List<Integer> skippedSteps = rw == null ? Collections.emptyList() : rw.getSkippedWhereSteps();
 
         List<Integer> rv = new ArrayList<>();
         Where wrapper = query.getWhereWrapper();
-        boolean usedLimitWithoutOrder = query.getOrderBy() == null && query.getLimit() != null;
+        boolean usedLimitWithoutOrder = query.getOrderBy() == null && (query.getLimit() != null || maxRows > 0);
         //sometimes you may just order or sth...
         boolean useWhere = wrapper != null;
 
-        int offset = !usedLimitWithoutOrder ? 0 : query.getLimit().getOffset();
-        int limit = !usedLimitWithoutOrder ? 0 : query.getLimit().getLimit() > 0 ? (offset + query.getLimit().getLimit()) : Integer.MAX_VALUE;
+        int offset = !usedLimitWithoutOrder || query.getLimit() == null ? 0 : query.getLimit().getOffset();
+        long limit = !usedLimitWithoutOrder || query.getLimit() == null || query.getLimit().getLimit() <= 0
+                ? Long.MAX_VALUE : (long) offset + query.getLimit().getLimit();
+        if (usedLimitWithoutOrder && maxRows > 0) {
+            limit = Math.min(limit, (long) offset + maxRows);
+        }
 
         Predicate<Object> generalPredicate;
         if (!useWhere) {
@@ -357,10 +373,12 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
                         int index = counter++;
                         if (index < offset) {
                             continue;
-                        } else if (index >= limit) {
-                            break;
                         }
                         rv.add(i);
+                        //stop at the last row wanted, not at the next match after it
+                        if (index + 1L >= limit) {
+                            break;
+                        }
                     }
                 }
             } else {
@@ -370,10 +388,11 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
                         int index = counter++;
                         if (index < offset) {
                             continue;
-                        } else if (index >= limit) {
-                            break;
                         }
                         rv.add(i);
+                        if (index + 1L >= limit) {
+                            break;
+                        }
                     }
                 }
             }
@@ -392,64 +411,71 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
                 }
             }
         }
-        return query.getOrderBy() == null ? rv : orderAndLimit(rv, query);
+        return query.getOrderBy() == null ? rv : orderAndLimit(rv, query, maxRows);
     }
 
     /**
      * Sorts the matched rows by the query's ORDER BY - with the rule the heap buffers use
-     * ({@link OrderComparator#compareAscending}) - and then cuts its LIMIT. Both used to be ignored: a non-heap buffer
-     * returned the rows in their insertion order, and an ordered query with a limit returned every matched row.
-     * Only the {@link Column}-based entries of the order are applied (see {@link Order#toOrderFieldList()}).
+     * ({@link io.daobab.statement.condition.base.OrderComparator#compareAscending}) - and then cuts its LIMIT. Both
+     * used to be ignored: a non-heap buffer returned the rows in their insertion order, and an ordered query with a
+     * limit returned every matched row. Only the {@link Column}-based entries of the order are applied (see
+     * {@link Order#toOrderFieldList()}).
+     *
+     * @param maxRows at most this many rows, {@code 0} or less for no cap
      */
-    @SuppressWarnings("rawtypes")
-    private List<Integer> orderAndLimit(List<Integer> rows, Query<?, ?, ?> query) {
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private List<Integer> orderAndLimit(List<Integer> rows, Query<?, ?, ?> query, int maxRows) {
         List<OrderField> orderFields = query.getOrderBy().toOrderFieldList();
         int orderSize = orderFields.size();
-        if (orderSize > 0 && rows.size() > 1) {
-            int[] columnPositions = new int[orderSize];
-            int[] bufferPositions = new int[orderSize];
-            boolean[] ascending = new boolean[orderSize];
-            for (int k = 0; k < orderSize; k++) {
-                OrderField orderField = orderFields.get(k);
-                columnPositions[k] = getColumnIntoEntityPosition(orderField.getField());
-                bufferPositions[k] = columnsPositionsQueue[columnPositions[k]];
-                ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
-            }
-
-            //every value is read from the buffer once, not on each comparison
-            Object[][] keys = new Object[rows.size()][orderSize];
-            Integer[] order = new Integer[rows.size()];
-            for (int i = 0; i < rows.size(); i++) {
-                order[i] = i;
-                for (int k = 0; k < orderSize; k++) {
-                    keys[i][k] = getValueForColumnPosition(rows.get(i), columnPositions[k], bufferPositions[k]);
-                }
-            }
-            //a stable sort: rows equal by the order keep their insertion order, as in the heap buffers
-            Arrays.sort(order, (a, b) -> {
-                for (int k = 0; k < orderSize; k++) {
-                    int result = OrderComparator.compareAscending(keys[a][k], keys[b][k]);
-                    if (result != 0) {
-                        return ascending[k] ? result : -result;
-                    }
-                }
-                return 0;
-            });
-            List<Integer> sorted = new ArrayList<>(rows.size());
-            for (Integer position : order) {
-                sorted.add(rows.get(position));
-            }
-            rows = sorted;
+        List<Function<Integer, Object>> readers = new ArrayList<>(orderSize);
+        boolean[] ascending = new boolean[orderSize];
+        for (int k = 0; k < orderSize; k++) {
+            OrderField orderField = orderFields.get(k);
+            int columnPosition = getColumnIntoEntityPosition(orderField.getField());
+            int bufferPosition = columnsPositionsQueue[columnPosition];
+            //every value is read from the buffer once, not on each comparison (RowOrdering)
+            readers.add(row -> getValueForColumnPosition(row, columnPosition, bufferPosition));
+            ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
         }
 
         Limit limit = query.getLimit();
-        if (limit == null) {
-            return rows;
-        }
+        int offset = limit == null ? 0 : limit.getOffset();
         //a limit of 0 means "no limit" (only an offset), as in EntityList.limit
-        int from = Math.min(limit.getOffset(), rows.size());
-        int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), rows.size()) : rows.size();
-        return new ArrayList<>(rows.subList(from, to));
+        int count = limit == null ? 0 : limit.getLimit();
+        if (maxRows > 0) {
+            count = count > 0 ? Math.min(count, maxRows) : maxRows;
+        }
+        return RowOrdering.orderAndLimit(rows, readers, ascending, offset, count);
+    }
+
+    /**
+     * An index's rows in the buffer's order. An index lists its rows key by key, so a query without an ORDER BY
+     * returned them in the order of the indexed column's values - unlike the heap buffers - and so a LIMIT, an offset
+     * or a {@code findOne} took other rows; the ties of an ORDER BY kept that order too.
+     */
+    private static int[] inRowOrder(Integer[] pointers) {
+        BitSet rows = new BitSet();
+        for (Integer pointer : pointers) {
+            rows.set(pointer);
+        }
+        return rows.stream().toArray();
+    }
+
+    /** Every row of the buffer but the given ones. */
+    private Integer[] allRowsBut(Integer[] rows) {
+        BitSet excluded = new BitSet(size());
+        for (Integer row : rows) {
+            excluded.set(row);
+        }
+        return IntStream.range(0, size()).filter(row -> !excluded.get(row)).boxed().toArray(Integer[]::new);
+    }
+
+    /**
+     * The first row, or {@code null} when nothing matched - as on the heap; {@code getFirst()} of the empty result threw
+     * a NoSuchElementException.
+     */
+    protected static <T> T firstOrNull(List<T> rows) {
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     /** The given pointers, or {@code null} - "all the rows" - when none are given (a query without a WHERE). */
@@ -470,10 +496,10 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
             Column column1 = wrapper.getKeyForPointer(1);
 
             BitBufferIndexBase index = indexRepository[getColumnIntoEntityPosition(column1)];
-            if (index == null) {
+            Operator operator1 = wrapper.getRelationForPointer(1);
+            if (index == null || !index.supports(operator1)) {
                 return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
             }
-            Operator operator1 = wrapper.getRelationForPointer(1);
             Object val1 = wrapper.getValueForPointer(1);
             List<Integer> skipSteps1 = new ArrayList<>();
             skipSteps1.add(1);
@@ -505,75 +531,63 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
         int indexedArguments = 0;
         int lowestSize = Integer.MAX_VALUE;
         Integer[] lowestCollection = new Integer[0];
+        //A condition joins skipSteps - the row predicates leave it out - only when the index has answered it: a
+        //condition on a column without an index, with an operator the index does not answer (a LIKE) or an inner
+        //clause the indexes answered only in part was skipped all the same, and so ignored. Under an OR every
+        //condition has to be answered, or the indexes cannot narrow the rows at all.
+        boolean or = OR.equals(relations);
         for (int counter = 1; counter < wrapper.getCounter(); counter++) {
-
-            skipSteps.add(counter);
-            //if Where has a second Where inside...
+            Integer[] filtered;
             Where<?> innerWhere = wrapper.getInnerWhere(counter);
             if (innerWhere != null) {
-                IndexedFilterResult indexedFilterResult = filterByIndexes(entitiesToHandle, innerWhere);
-
-                if (OR.equals(relations)) {
-                    for (int in : indexedFilterResult.getPointers()) {
-                        flags[0].set(in);
+                IndexedFilterResult inner = filterByIndexes(entitiesToHandle, innerWhere);
+                boolean answered = inner.getPointers() != null
+                        && inner.getSkippedWhereSteps().size() == innerWhere.getCounter() - 1;
+                //under a NOT the inner clause is negated as a whole: the rows it does not match (it used to be taken
+                //as it was). Only from the whole buffer - a NOT never comes with given rows
+                boolean negatedInner = NOT.equals(relations);
+                if (!answered || (negatedInner && entitiesToHandle != null)) {
+                    if (or) {
+                        return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
                     }
-                } else {
-                    int size = indexedFilterResult.getPointers().length;
-                    for (int in : indexedFilterResult.getPointers()) {
-                        flags[indexedArguments].set(in);
-                    }
-
-                    if (lowestSize > size) {
-                        lowestSize = size;
-                        lowestCollection = indexedFilterResult.getPointers();
-                    }
-
+                    continue;
                 }
-                indexedArguments++;
+                filtered = negatedInner ? allRowsBut(inner.getPointers()) : inner.getPointers();
+            } else {
+                Column column = wrapper.getKeyForPointer(counter);
+                BitBufferIndexBase index = indexRepository[getColumnIntoEntityPosition(column)];
+                Operator operator = wrapper.getRelationForPointer(counter);
+                if (index == null || !index.supports(operator)) {
+                    if (or) {
+                        return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
+                    }
+                    continue;
+                }
+                Object val = wrapper.getValueForPointer(counter);
+                filtered = NOT.equals(relations) ? index.filterNegative(operator, val) : index.filter(operator, val);
+            }
+            skipSteps.add(counter);
+
+            if (or) {
+                for (int in : filtered) {
+                    flags[0].set(in);
+                }
                 continue;
             }
-
-            Column column = wrapper.getKeyForPointer(counter);
-
-            BitBufferIndexBase index = indexRepository[getColumnIntoEntityPosition(column)];
-            if (index == null) {
-                continue;
+            for (int in : filtered) {
+                flags[indexedArguments].set(in);
             }
-
-            Operator operator = wrapper.getRelationForPointer(counter);
-            Object val = wrapper.getValueForPointer(counter);
-
-            switch (relations) {
-                default:
-                case AND: {
-                    Integer[] filtered = index.filter(operator, val);
-
-                    int size = filtered.length;
-                    for (int in : filtered) {
-                        flags[indexedArguments].set(in);
-                    }
-                    if (lowestSize > size) {
-                        lowestSize = size;
-                        lowestCollection = filtered;
-                    }
-                    break;
-                }
-                case OR: {
-                    Integer[] filtered = index.filter(operator, val);
-                    for (int in : filtered) {
-                        flags[0].set(in);
-                    }
-                    break;
-                }
-                case NOT: {
-                    Integer[] filtered = index.filterNegative(operator, val);
-                    for (int in : filtered) {
-                        flags[indexedArguments].set(in);
-                    }
-                    break;
-                }
+            //the shortest list is walked below (under a NOT too - it was left empty there, so nothing matched)
+            if (lowestSize > filtered.length) {
+                lowestSize = filtered.length;
+                lowestCollection = filtered;
             }
             indexedArguments++;
+        }
+
+        if (!or && indexedArguments == 0) {
+            //no condition the indexes answer: every row goes to the predicates (none was returned)
+            return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
         }
 
         List<Integer> pointers = new ArrayList<>();

@@ -15,6 +15,12 @@ public interface BitBufferIndexBase<F> {
 
     Integer[] filterNegative(Operator operator, Object key1);
 
+    /**
+     * Whether {@link #filter(Operator, Object)} answers the operator; a condition with any other operator is left to
+     * the row predicates.
+     */
+    boolean supports(Operator operator);
+
 
     void addValue(F value, int pointer);
 

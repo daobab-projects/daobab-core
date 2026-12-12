@@ -20,6 +20,7 @@ import io.daobab.statement.inner.InnerQueryFields;
 import io.daobab.statement.join.JoinTracker;
 import io.daobab.statement.join.JoinWrapper;
 import io.daobab.statement.where.base.Where;
+import io.daobab.statement.where.base.WhereBase;
 import io.daobab.target.database.DataBaseTargetLogic;
 import io.daobab.target.database.QueryTarget;
 import io.daobab.target.database.converter.standard.StandardTypeConverterInteger;
@@ -626,101 +627,124 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         return whereToExpression(where, storage, true);
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
+    /**
+     * The WHERE (or HAVING, or ON) expression of the clause: its expressions joined by its relation. A NOT clause is
+     * {@code NOT a AND NOT b} - each expression negated - as the buffers evaluate it; its expressions used to be joined
+     * by the bare {@code NOT} ({@code a = ? not b = ?}, which no database accepts), and a single one was not negated
+     * at all.
+     */
+    @SuppressWarnings("rawtypes")
     default StringBuilder whereToExpression(Where where, IdentifierStorage storage, boolean useAliases) {
         StringBuilder sb = new StringBuilder();
         String relationToNext = where.getRelationBetweenExpressions();
+        boolean negated = WhereBase.NOT.equals(relationToNext);
+        String joiner = negated ? WhereBase.AND : relationToNext;
 
         for (int i = 1; i < where.getCounter(); i++) {
-            Object value = where.getValueForPointer(i);
-
-            Operator relation = null;
-            if (!(value instanceof Where)) {
-                relation = where.getRelationForPointer(i);
+            if (i > 1 && joiner != null) {
+                sb.append(joiner);
             }
-
-            @SuppressWarnings("unchecked")
-            Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) where.getKeyForPointer(i);
-
-            if (keyFromWrapper != null && value != null) {
-
-                boolean isDBQuery;
-                if (value instanceof InnerQueryFields inner) {
-                    isDBQuery = inner.isDatabaseQuery();
-                } else {
-                    isDBQuery = (value instanceof QueryExpressionProvider);
-                }
-
-                if (isDBQuery) {
-                    appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                    QueryExpressionProvider<?> queryExpressionProvider = (QueryExpressionProvider<?>) value;
-                    DataBaseQueryBase<? extends Entity, ?> innerQueryBase = queryExpressionProvider.getInnerQuery();
-                    //a copy of the inner query's storage, collecting into this query's parameters: the inner query
-                    //object stays untouched, so it may be run on its own, even at the same time, with its own values
-                    IdentifierStorage innerStorage = innerQueryBase.getIdentifierStorage().copyForGeneration();
-                    storage.shareParametersWith(innerStorage);
-                    sb.append(OPEN_BRACKET).append(toSqlQuery(innerQueryBase, innerStorage)).append(CLOSED_BRACKET);
-                    continue;
-                }
-                if (value instanceof FieldsProvider fieldsProvider) {
-                    value = fieldsProvider.findMany();
-                } else if (value instanceof EntitiesProvider<?> wr) {
-                    value = wr.findMany().stream().map(e -> keyFromWrapper.getValueOf((RelatedTo) e)).collect(Collectors.toList());
-                }
-            }
-
-            if (value == null && (Operator.IS_NULL.equals(relation) || Operator.NOT_NULL.equals(relation))) {
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-            } else if (value instanceof DaoParam daoParam) {
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
-                toSql(daoParam, typeConverter, sb, storage);
-
-            } else if (value instanceof ColumnFunction<?, ?, ?, ?>) {
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                sb.append(columnFunctionToExpression((ColumnFunction<?, ?, ?, ?>) value, storage, false));
-            } else if (value instanceof Column<?, ?, ?>) {
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                sb.append(storage.getIdentifierForColumn(this, (Column<?, ?, ?>) value, useAliases));
-            } else if (value instanceof Where wr) {
-                sb.append(SPACE_OPEN_BRACKET).append(whereToExpression(wr, storage, useAliases)).append(CLOSED_BRACKET);
-            } else if (value instanceof InnerQueryFields wr) {
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                sb.append(toInnerQueryExpression(storage, wr));
-            } else if (value instanceof Collection || (relation != null && relation.isRelationCollectionBased())) {
-
-                DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
-
-                if (value instanceof Collection<?> valueCollection) {
-                    appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                    sb.append(convertCollection(valueCollection, typeConverter, storage));
-                } else {
-                    //w kolekcji moze sie znajdowac tylko jeden element wowczas typ obiektu nie bedzie collection
-                    appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                    sb.append(OPEN_BRACKET);
-                    appendValueExpression(sb, value, typeConverter, storage);
-                    sb.append(CLOSED_BRACKET);
-                }
+            if (negated) {
+                StringBuilder expression = new StringBuilder();
+                appendWhereExpression(expression, where, i, storage, useAliases);
+                sb.append(" not (").append(expression.toString().trim()).append(CLOSED_BRACKET);
             } else {
-                Column<Entity, Object, RelatedTo> keyFromWrapper2;
-
-                if (keyFromWrapper instanceof ColumnHaving columnHaving && columnHaving.isIdentifiedAs()) {
-                    Column<Entity, Object, RelatedTo> relevantColumnTakenFromStorage = storage.getColumnByIdentifier(columnHaving.getColumnName());
-                    keyFromWrapper2 = relevantColumnTakenFromStorage == null ? keyFromWrapper : relevantColumnTakenFromStorage;
-                } else {
-                    keyFromWrapper2 = keyFromWrapper;
-                }
-                DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper2).orElse(null);
-                sb.append(SPACE);
-                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
-                appendValueExpression(sb, value, typeConverter, storage);
-            }
-
-            if (relationToNext != null && i < where.getCounter() - 1) {
-                sb.append(relationToNext);
+                appendWhereExpression(sb, where, i, storage, useAliases);
             }
         }
         return sb;
+    }
+
+    /**
+     * Appends the clause's {@code i}-th expression - a condition or a nested clause in brackets - without the relation
+     * joining it to the others. (An inner database select used to leave out the relation after it, gluing it to the
+     * next condition.)
+     */
+    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
+    default void appendWhereExpression(StringBuilder sb, Where where, int i, IdentifierStorage storage, boolean useAliases) {
+        Object value = where.getValueForPointer(i);
+
+        Operator relation = null;
+        if (!(value instanceof Where)) {
+            relation = where.getRelationForPointer(i);
+        }
+
+        @SuppressWarnings("unchecked")
+        Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) where.getKeyForPointer(i);
+
+        if (keyFromWrapper != null && value != null) {
+
+            boolean isDBQuery;
+            if (value instanceof InnerQueryFields inner) {
+                isDBQuery = inner.isDatabaseQuery();
+            } else {
+                isDBQuery = (value instanceof QueryExpressionProvider);
+            }
+
+            if (isDBQuery) {
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                QueryExpressionProvider<?> queryExpressionProvider = (QueryExpressionProvider<?>) value;
+                DataBaseQueryBase<? extends Entity, ?> innerQueryBase = queryExpressionProvider.getInnerQuery();
+                //a copy of the inner query's storage, collecting into this query's parameters: the inner query
+                //object stays untouched, so it may be run on its own, even at the same time, with its own values
+                IdentifierStorage innerStorage = innerQueryBase.getIdentifierStorage().copyForGeneration();
+                storage.shareParametersWith(innerStorage);
+                sb.append(OPEN_BRACKET).append(toSqlQuery(innerQueryBase, innerStorage)).append(CLOSED_BRACKET);
+                return;
+            }
+            if (value instanceof FieldsProvider fieldsProvider) {
+                value = fieldsProvider.findMany();
+            } else if (value instanceof EntitiesProvider<?> wr) {
+                value = wr.findMany().stream().map(e -> keyFromWrapper.getValueOf((RelatedTo) e)).collect(Collectors.toList());
+            }
+        }
+
+        if (value == null && (Operator.IS_NULL.equals(relation) || Operator.NOT_NULL.equals(relation))) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+        } else if (value instanceof DaoParam daoParam) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
+            toSql(daoParam, typeConverter, sb, storage);
+
+        } else if (value instanceof ColumnFunction<?, ?, ?, ?>) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(columnFunctionToExpression((ColumnFunction<?, ?, ?, ?>) value, storage, false));
+        } else if (value instanceof Column<?, ?, ?>) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(storage.getIdentifierForColumn(this, (Column<?, ?, ?>) value, useAliases));
+        } else if (value instanceof Where wr) {
+            sb.append(SPACE_OPEN_BRACKET).append(whereToExpression(wr, storage, useAliases)).append(CLOSED_BRACKET);
+        } else if (value instanceof InnerQueryFields wr) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(toInnerQueryExpression(storage, wr));
+        } else if (value instanceof Collection || (relation != null && relation.isRelationCollectionBased())) {
+
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
+
+            if (value instanceof Collection<?> valueCollection) {
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                sb.append(convertCollection(valueCollection, typeConverter, storage));
+            } else {
+                //w kolekcji moze sie znajdowac tylko jeden element wowczas typ obiektu nie bedzie collection
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                sb.append(OPEN_BRACKET);
+                appendValueExpression(sb, value, typeConverter, storage);
+                sb.append(CLOSED_BRACKET);
+            }
+        } else {
+            Column<Entity, Object, RelatedTo> keyFromWrapper2;
+
+            if (keyFromWrapper instanceof ColumnHaving columnHaving && columnHaving.isIdentifiedAs()) {
+                Column<Entity, Object, RelatedTo> relevantColumnTakenFromStorage = storage.getColumnByIdentifier(columnHaving.getColumnName());
+                keyFromWrapper2 = relevantColumnTakenFromStorage == null ? keyFromWrapper : relevantColumnTakenFromStorage;
+            } else {
+                keyFromWrapper2 = keyFromWrapper;
+            }
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper2).orElse(null);
+            sb.append(SPACE);
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            appendValueExpression(sb, value, typeConverter, storage);
+        }
     }
 
     /**

@@ -11,6 +11,7 @@ public class TimestampMatchNotEQ extends TimestampMatchEQ {
 
     @Override
     public boolean test(Object valueFromEntityField) {
-        return !super.test(valueFromEntityField);
+        //a null never matches, as in SQL (and as the off-heap buffers and NOT IN have it)
+        return valueFromEntityField != null && !super.test(valueFromEntityField);
     }
 }

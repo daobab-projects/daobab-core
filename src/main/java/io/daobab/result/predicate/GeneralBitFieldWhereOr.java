@@ -17,11 +17,9 @@ public class GeneralBitFieldWhereOr<E> extends GeneralBitFieldWhereAnd<E> {
     @Override
     public boolean test(Integer entityPointer) {
 
+        //the predicates hold no skipped step already (see GeneralBitFieldWhereAnd.test)
         for (int i = 0; i < columnsBufferPositionInWhere.size(); i++) {
 
-            if (skipSteps.contains(i)) {
-                continue;
-            }
 
             //if at least one record into OR clause is true, entity is matched
             if (predicates.get(i).bitTest(nonHeapBuffer, entityPointer, columnsEntityPositionInWhere.get(i), columnsBufferPositionInWhere.get(i)))
@@ -37,9 +35,6 @@ public class GeneralBitFieldWhereOr<E> extends GeneralBitFieldWhereAnd<E> {
 
         for (int i = 0; i < predicates.size(); i++) {
 
-            if (skipSteps.contains(i)) {
-                continue;
-            }
 //            if (columnPositionIntoEntity<0){
 //                System.out.println("nizej or");
 //                if (predicates.get(i).test(entityPosition)){

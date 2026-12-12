@@ -51,7 +51,7 @@ class NonHeapPlateList implements List<Plate> {
 
             @Override
             public Plate next() {
-                return get(iter.next());
+                return buffer.getPlate(iter.next(), chosenColumns);
             }
 
             @Override
@@ -114,7 +114,8 @@ class NonHeapPlateList implements List<Plate> {
 
     @Override
     public Plate get(int i) {
-        return buffer.getPlate(i, chosenColumns);
+        //the i-th row of the result, not the buffer's i-th row (getFirst() of a findOne returned the buffer's first row)
+        return buffer.getPlate(pointerList.get(i), chosenColumns);
     }
 
     @Override

@@ -5,6 +5,9 @@ import io.daobab.result.predicate.WherePredicate;
 import java.time.temporal.Temporal;
 
 /**
+ * A {@code <>} condition. A {@code null} - the row value or the compared one - never matches, as in SQL (it used to throw a
+ * {@code NullPointerException}).
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class MatchNotEQTemporal<V extends Temporal & Comparable<? super V>> implements WherePredicate<V> {
@@ -16,6 +19,7 @@ public class MatchNotEQTemporal<V extends Temporal & Comparable<? super V>> impl
     }
 
     public boolean test(V valueFromEntityField) {
-        return valueToCompare.compareTo(valueFromEntityField) != 0;
+        return valueFromEntityField != null && valueToCompare != null
+                && valueToCompare.compareTo(valueFromEntityField) != 0;
     }
 }

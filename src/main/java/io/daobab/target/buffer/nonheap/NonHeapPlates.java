@@ -210,7 +210,7 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         Query q = query;
-        return (E) finalFilter(q).getFirst();
+        return (E) firstOrNull(finalFilter(q));
     }
 
     @SuppressWarnings("unchecked")
@@ -230,7 +230,7 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
     public <E extends Entity, F> F readField(BufferQueryField<E, F> query) {
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         BufferQueryField q = query;
-        return (F) finalFilterField(q).getFirst();
+        return (F) firstOrNull(finalFilterField(q));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -249,7 +249,7 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
     @Override
     public Plate readPlate(BufferQueryPlate query) {
         getAccessProtector().removeViolatedInfoColumns(query.getFields(), OperationType.READ);
-        return readPlateList(query).getFirst();
+        return firstOrNull(readPlateList(query));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

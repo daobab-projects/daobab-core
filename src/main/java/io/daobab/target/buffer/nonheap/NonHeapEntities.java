@@ -253,7 +253,10 @@ public class NonHeapEntities<E extends Entity> extends NonHeapBuffer<E> implemen
     public <E extends Entity> E readEntity(BufferQueryEntity<E> query) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        return (E) finalFilter((Query) query).getFirst();
+        //one row is needed: the scan stops at it, or only the first row of the order is kept. No match gives null,
+        //as on the heap (getFirst() of the empty result threw a NoSuchElementException)
+        List<Integer> ids = finalFilter(filterByIndexes(null, query.getWhereWrapper()), (Query) query, 1);
+        return ids.isEmpty() ? null : (E) new NonHeapEntityList<>(this, ids).getFirst();
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -268,7 +271,7 @@ public class NonHeapEntities<E extends Entity> extends NonHeapBuffer<E> implemen
     @Override
     public <E extends Entity, F> F readField(BufferQueryField<E, F> query) {
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
-        return (F) finalFilterField((BufferQueryField) query).getFirst();
+        return (F) firstOrNull(finalFilterField((BufferQueryField) query));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -282,7 +285,7 @@ public class NonHeapEntities<E extends Entity> extends NonHeapBuffer<E> implemen
     @Override
     public Plate readPlate(BufferQueryPlate query) {
         getAccessProtector().removeViolatedInfoColumns(query.getFields(), OperationType.READ);
-        return readPlateList(query).getFirst();
+        return firstOrNull(readPlateList(query));
     }
 
     @Override

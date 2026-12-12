@@ -40,6 +40,8 @@ public class BufferFunctionManager extends HashMap<String, BufferFunction> imple
         put(DictFunctionBuffer.SUM, new Sum());
         put(DictFunctionBuffer.MIN, new Min());
         put(DictFunctionBuffer.MAX, new Max());
+        //was never registered, so an avg(...) of a buffer query was silently left out of the result
+        put(DictFunctionBuffer.AVG, new Avg());
         put(DictFunctionBuffer.TRIM, new Trim());
         put(DictFunctionBuffer.CURRENT_DATE, new CurrentDate());
         put(DictFunctionBuffer.YEAR, new Year());

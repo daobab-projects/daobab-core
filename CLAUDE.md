@@ -185,6 +185,26 @@ interface would shadow a type the generated sources import (`column`, `table`, `
 Its counterpart for DTO names is `isTypeNameUsedByEntities` (see the DTO section). When the generated sources start
 importing another type, add its name to both lists.
 
+## In-memory queries (`io.daobab.target.buffer`, `io.daobab.result`)
+
+The same WHERE is answered by **three predicate builders**, which must agree: heap `EntityList`
+(`GeneralWhereAnd`), `PlateBuffer` (`GeneralWhereAndPlate`) and the off-heap `NonHeapEntities`/`NonHeapPlates`
+(their `BitIndex` per column first, then `GeneralBitFieldWhereAnd` with the `result/predicate/comparable` and
+`time` predicates for the conditions the index left). `TestBufferConditions` runs every case on all three (and on an indexed heap).
+
+- **One order**: `OrderComparator.compareAscending` is both the ORDER BY order and the GT/GTEQ/LT/LTEQ rule
+  (`MatchOrdered`): texts case-insensitively, numbers by value across their types, date/time types by their own
+  `compareTo`, enums and UUIDs by their text. EQ stays case-sensitive; an IN list compares numbers by value (`InValues`).
+- **Nulls** match only IS NULL - NOT EQ and NOT IN included, as in SQL.
+- `RowOrdering.orderAndLimit` is the shared ORDER BY + LIMIT: keys read once, stable (ties keep the buffer order), a
+  bounded heap for a small limit; it returns a new list. A `findOne` passes `maxRows = 1`, so an unordered scan stops
+  at its row.
+- Off heap, a condition goes into `skipSteps` (left out by the predicates) **only** when the index answered it
+  (`BitBufferIndexBase.supports`); the index rows are put back in buffer order (`NonHeapBuffer.inRowOrder`).
+- `not()` is `NOT a AND NOT b`: each condition by its complementary operator (`Operator.negated()`, so a null matches
+  neither side, as in SQL), an inner clause under a NOT negated as a whole. The heap indexes (`calculateIndexes()`)
+  are not used for a NOT clause. `SqlProducer.whereToExpression` renders it the same way: `not (a) and not (b)`.
+
 ## Build & test
 
 ```bash

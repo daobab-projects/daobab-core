@@ -11,11 +11,12 @@ import io.daobab.model.RelatedTo;
 import io.daobab.query.base.Query;
 import io.daobab.result.EntitiesBufferIndexed;
 import io.daobab.statement.condition.Limit;
-import io.daobab.statement.condition.base.OrderComparator;
+import io.daobab.statement.condition.base.OrderDirection;
+import io.daobab.statement.condition.base.OrderField;
+import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.statement.function.type.ColumnFunction;
 import io.daobab.target.buffer.function.BufferFunctionManager;
 import io.daobab.target.buffer.query.*;
-import io.daobab.target.buffer.single.function.AggregateFunctionEngineEntities;
 import io.daobab.target.buffer.transaction.OpenedTransactionBufferTarget;
 import io.daobab.target.protection.AccessProtector;
 import io.daobab.target.protection.BasicAccessProtector;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -90,8 +92,10 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        Entities<E> results = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass())
-                .orderAndLimit((Query<E, ?, ?>) query);
+        //one row is needed: without an order the filtering stops at it, with one only the first row is kept
+        Query<E, ?, ?> entityQuery = (Query<E, ?, ?>) query;
+        Entities<E> results = new EntityList<>(filter(entityQuery, 1), (Class<E>) query.getEntityClass())
+                .orderAndLimit(entityQuery, 1);
         if (results.isEmpty()) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
@@ -112,10 +116,15 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         return (Entities<E1>) results;
     }
 
+    /**
+     * @param maxRows at most this many rows, {@code 0} or less for all; ignored for a query with functions, an
+     *                aggregate needing every matching row
+     */
     @SuppressWarnings({"unchecked"})
-    private Plates resultPlates(BufferQueryPlate query) {
+    private Plates resultPlates(BufferQueryPlate query, int maxRows) {
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
+        int rowCap = query.getFunctionMap().isEmpty() ? maxRows : 0;
+        EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query, rowCap), (Class<E>) query.getEntityClass());
 
         if (matched.isEmpty()) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
@@ -131,7 +140,7 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
     }
 
     private Plate readPlateFromBuffer(BufferQueryPlate query) {
-        Plates proj = resultPlates(query);
+        Plates proj = resultPlates(query, 1);
         return proj.isEmpty() ? null : proj.getFirst();
     }
 
@@ -151,46 +160,75 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private <R extends RelatedTo, F> F readFieldFromBuffer(Entities<E> entities, BufferQueryField<E, F> query) {
+    private <R extends RelatedTo, F> F readFieldFromBuffer(BufferQueryField<E, F> query) {
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        EntityList<E> matched = new EntityList<>(entities.filter(query), query.getEntityClass());
+        //one row is needed: without an order the filtering stops at it, with one only the first row is kept
+        Entities<E> matched = new EntityList<>(filter(query, 1), query.getEntityClass()).orderAndLimit(query, 1);
 
         if (matched.isEmpty()) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
         }
-        E el = matched.orderAndLimit(query).getFirst();
-        if (el == null) {
-            if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
-            return null;
-        }
 
         Column<E, F, R> firstColumn = query.getFields().getFirst().getColumn();
-        F rv;
-        if (firstColumn instanceof ColumnFunction) {
-            ColumnFunction columnFunction = (ColumnFunction) firstColumn;
-            rv = (F) AggregateFunctionEngineEntities.INSTANCE.executeFunction(this, columnFunction);
-        } else {
-            rv = firstColumn.getValueOf((R) el);
-        }
+        F rv = firstColumn.getValueOf((R) matched.getFirst());
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 1);
         return rv;
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * The functions of a field query over the rows matching its WHERE - the same path for a single value and for a
+     * list. A single value used to compute the aggregate over the whole buffer, ignoring the WHERE (a
+     * {@code count} with a condition counted every row), and to return {@code null} for any function not of the
+     * {@code String} or {@code Long} type.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private <F> List<F> functionResults(BufferQueryField<E, F> query) {
+        EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
+
+        Plates firstResults = new PlateBuffer(matched);
+
+        firstResults = new BufferFunctionManager().applyFunctions(firstResults, query.getFunctionMap());
+        firstResults = firstResults.orderAndLimit(query);
+        firstResults = firstResults.sanitise(query.getFields());
+
+        ColumnFunction<?, F, ?, ?> firstColumn = (ColumnFunction<?, F, ?, ?>) query.getFunctionMap().get(0);
+        return firstResults.stream().map(e -> e.getFunctionValue(firstColumn)).collect(Collectors.toList());
+    }
+
     public Entities<E> orderAndLimit(Query<E, ?, ?> query) {
+        return orderAndLimit(query, 0);
+    }
+
+    /**
+     * Sorts by the query's ORDER BY and cuts its LIMIT, leaving this list unchanged.
+     *
+     * @param maxRows at most this many rows ({@code 0} or less for no cap): a {@code findOne} keeps one row instead of
+     *                sorting them all
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Entities<E> orderAndLimit(Query<E, ?, ?> query, int maxRows) {
         if (query == null) return this;
-        if (query.getOrderBy() != null) {
-            EntityList<E> copy = new EntityList<>(this, this.entityClazz);
-            @SuppressWarnings("rawtypes")
-            OrderComparator<E> comparator = new OrderComparator(query.getOrderBy().toOrderFieldList());
-            copy.sort(comparator);
-            return copy.limit(query);
-        } else {
+        if (query.getOrderBy() == null) {
             //without an order the limit was already applied while filtering (EntitiesBufferIndexed.finalFilter),
             //so applying it again here would skip the offset a second time
             return this;
         }
+        List<OrderField> orderFields = query.getOrderBy().toOrderFieldList();
+        List<Function<E, Object>> readers = new ArrayList<>(orderFields.size());
+        boolean[] ascending = new boolean[orderFields.size()];
+        for (int k = 0; k < orderFields.size(); k++) {
+            OrderField<E, ?, RelatedTo> orderField = orderFields.get(k);
+            readers.add(entity -> orderField.getField().getValue((RelatedTo) entity));
+            ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
+        }
+        Limit limit = query.getLimit();
+        int offset = limit == null ? 0 : limit.getOffset();
+        int count = limit == null ? 0 : limit.getLimit();
+        if (maxRows > 0) {
+            count = count > 0 ? Math.min(count, maxRows) : maxRows;
+        }
+        return new EntityList<>(RowOrdering.orderAndLimit(this, readers, ascending, offset, count), this.entityClazz);
     }
 
     public Entities<E> limit(Query<E, ?, ?> query) {
@@ -211,7 +249,13 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
     public <M extends Entity, F> F readField(BufferQueryField<M, F> query) {
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        F result = readFieldFromBuffer(this, (BufferQueryField<E, F>) query);
+        F result;
+        if (!query.getFunctionMap().isEmpty()) {
+            List<F> results = functionResults((BufferQueryField<E, F>) query);
+            result = results.isEmpty() ? null : results.getFirst();
+        } else {
+            result = readFieldFromBuffer((BufferQueryField<E, F>) query);
+        }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, result == null ? 0 : 1);
         return result;
     }
@@ -224,16 +268,7 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
 
         List<F> finalResults;
         if (!query.getFunctionMap().isEmpty()) {
-            EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
-
-            Plates firstResults = new PlateBuffer(matched);
-
-            firstResults = new BufferFunctionManager().applyFunctions(firstResults, query.getFunctionMap());
-            firstResults = firstResults.orderAndLimit(query);
-            firstResults = firstResults.sanitise(query.getFields());
-
-            ColumnFunction<?, F, ?, ?> firstColumn = (ColumnFunction<?, F, ?, ?>) query.getFunctionMap().get(0);
-            finalResults = firstResults.stream().map(e -> e.getFunctionValue(firstColumn)).collect(Collectors.toList());
+            finalResults = functionResults((BufferQueryField<E, F>) query);
         } else {
             finalResults = resultFieldListFromBuffer((BufferQueryField<E, F>) query);
         }
@@ -249,7 +284,7 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         if (!query.isSingleEntity()) {
             throw new BufferedOperationAllowedOnlyForSingleEntityColumns();
         }
-        Plates rv = resultPlates(query);
+        Plates rv = resultPlates(query, 0);
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, rv.size());
         return rv;
     }

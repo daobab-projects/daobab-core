@@ -48,7 +48,7 @@ class NonHeapEntityList<E extends Entity> implements List<E> {
 
             @Override
             public E next() {
-                return get(iter.next());
+                return buffer.get(iter.next());
             }
 
             @Override
@@ -60,7 +60,13 @@ class NonHeapEntityList<E extends Entity> implements List<E> {
 
     @Override
     public Object[] toArray() {
-        return new Object[0];
+        //was always empty, so a copy made through it (new ArrayList<>(list), ...) lost every row
+        Object[] rows = new Object[size()];
+        int i = 0;
+        for (E row : this) {
+            rows[i++] = row;
+        }
+        return rows;
     }
 
     @Override
@@ -110,7 +116,8 @@ class NonHeapEntityList<E extends Entity> implements List<E> {
 
     @Override
     public E get(int i) {
-        return buffer.get(i);
+        //the i-th row of the result, not the buffer's i-th row (getFirst() of a findOne returned the buffer's first row)
+        return buffer.get(pointerList.get(i));
     }
 
     @Override

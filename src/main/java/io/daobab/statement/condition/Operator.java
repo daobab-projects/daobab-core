@@ -61,4 +61,26 @@ public enum Operator {
         return Operator.IN.equals(this)
                 || Operator.NOT_IN.equals(this);
     }
+
+    /**
+     * The complementary operator: {@code NOT (x = v)} is {@code x <> v}, {@code NOT (x > v)} is {@code x <= v},
+     * {@code NOT (x IN (...))} is {@code x NOT IN (...)}, and so on. As in SQL, a null value matches neither an
+     * operator nor its complement - except for {@link #IS_NULL} and {@link #NOT_NULL}, one of which it always matches.
+     */
+    public Operator negated() {
+        return switch (this) {
+            case EQ -> NOT_EQ;
+            case NOT_EQ -> EQ;
+            case GT -> LTEQ;
+            case GTEQ -> LT;
+            case LT -> GTEQ;
+            case LTEQ -> GT;
+            case IN -> NOT_IN;
+            case NOT_IN -> IN;
+            case NOT_NULL -> IS_NULL;
+            case IS_NULL -> NOT_NULL;
+            case LIKE -> NOT_LIKE;
+            case NOT_LIKE -> LIKE;
+        };
+    }
 }

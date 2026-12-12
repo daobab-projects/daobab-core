@@ -45,7 +45,8 @@ public abstract class BufferFunction<F> {
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     public Plates execute(Map<String, BufferFunction> manager, Plates plates, ColumnFunction<?, ?, ?, ?> function) {
-        if (!isSuitableFor(function.getFinalColumn().getFieldClass())) {
+        //a function of a whole entity (count(entity)) has no column to check, and used to throw a NullPointerException
+        if (function.getFinalColumn() != null && !isSuitableFor(function.getFinalColumn().getFieldClass())) {
             throw new DaobabException("Function %s is not allowed for type %s", function.getMode(), function.getFinalColumn().getFieldClass().getSimpleName());
         }
         handleChild(manager, plates, function);
@@ -59,7 +60,7 @@ public abstract class BufferFunction<F> {
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     public List<?> executeField(Map<String, BufferFunction> manager, List<?> plates, ColumnFunction<?, ?, ?, ?> function) {
-        if (!isSuitableFor(function.getFinalColumn().getFieldClass())) {
+        if (function.getFinalColumn() != null && !isSuitableFor(function.getFinalColumn().getFieldClass())) {
             throw new DaobabException("Function %s is not allowed for type %s", function.getMode(), function.getFinalColumn().getFieldClass().getSimpleName());
         }
         handleChildField(manager, plates, function);

@@ -10,7 +10,8 @@ public class MatchStringNotLike extends MatchStringLike {
     }
 
     public boolean test(String valueFromEntityField) {
-        return !super.test(valueFromEntityField);
+        //a null matches neither LIKE nor NOT LIKE, as in SQL
+        return valueToCompare != null && valueFromEntityField != null && !super.test(valueFromEntityField);
     }
 
 }

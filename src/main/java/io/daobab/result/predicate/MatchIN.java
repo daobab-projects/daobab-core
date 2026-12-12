@@ -1,28 +1,20 @@
 package io.daobab.result.predicate;
 
-import java.util.Collection;
-import java.util.Collections;
-
 /**
+ * An {@code IN} condition, answered by a hash lookup ({@link InValues}) instead of a pass over the whole list for
+ * every row. A {@code null} row value does not match (it used to throw a {@code NullPointerException}).
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class MatchIN implements WherePredicate<Object> {
 
-    private final Collection<Object> valueToCompare;
+    private final InValues valueToCompare;
 
     public MatchIN(Object valueToCompare) {
-        if (valueToCompare instanceof Collection) {
-            this.valueToCompare = (Collection<Object>) valueToCompare;
-        } else {
-            this.valueToCompare = Collections.singletonList(valueToCompare);
-        }
+        this.valueToCompare = new InValues(valueToCompare);
     }
 
-
     public boolean test(Object valueFromEntityField) {
-        for (Object enttfieldval : valueToCompare) {
-            if (valueFromEntityField.equals(enttfieldval)) return true;
-        }
-        return false;
+        return valueToCompare.contains(valueFromEntityField);
     }
 }
