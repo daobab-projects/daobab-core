@@ -30,14 +30,13 @@ public class StandardTypeConverterLocalTime extends TypeConverterTimeBased<Local
      */
     @Override
     public LocalTime readAndConvert(ResultSet rs, int columnIndex) throws SQLException {
-        java.sql.Time sqlTime = readFromResultSet(rs, columnIndex);
-        return sqlTime.toLocalTime();
+        return convertReadingTarget(readFromResultSet(rs, columnIndex));
     }
 
     /** Converts the read {@code java.sql.Time} to a {@link LocalTime}. */
     @Override
     public LocalTime convertReadingTarget(Time from) {
-        return from.toLocalTime();
+        return from == null ? null : from.toLocalTime();
     }
 
     /** Renders the time using the target's dialect date converter. */

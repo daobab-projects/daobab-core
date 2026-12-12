@@ -481,5 +481,32 @@ class TestJsonTypeConverters {
         assertEquals(Character.valueOf('\u0001'), new JsonCharacterConverter().fromJson("\\u0001"));
     }
 
+    @Test
+    void yearsBeyondFourDigitsAndBeforeYearOneRoundTrip() {
+        //LocalDate.MAX is a common "valid until forever" value: written without the ISO + sign it could not be read
+        for (LocalDate date : List.of(LocalDate.MAX, LocalDate.of(10000, 1, 1), LocalDate.of(0, 6, 1), LocalDate.of(-44, 3, 15))) {
+            StringBuilder sb = new StringBuilder();
+            new JsonLocalDateConverter().toJson(sb, date);
+            assertEquals(date, new JsonLocalDateConverter().fromJson(unquote(sb.toString())), sb.toString());
+        }
+        for (LocalDateTime dateTime : List.of(LocalDateTime.of(10000, 1, 1, 10, 30, 5), LocalDateTime.of(0, 6, 1, 0, 0),
+                LocalDateTime.of(-44, 3, 15, 12, 0))) {
+            StringBuilder sb = new StringBuilder();
+            new JsonLocalDateTimeConverter().toJson(sb, dateTime);
+            assertEquals(dateTime, new JsonLocalDateTimeConverter().fromJson(unquote(sb.toString())), sb.toString());
+        }
+    }
+
+    @Test
+    void aSqlDateInADateFieldIsWritten() {
+        //a java.util.Date column read from the database holds a java.sql.Date, whose toInstant() throws
+        java.sql.Date sqlDate = java.sql.Date.valueOf(LocalDate.of(2026, 3, 14));
+        StringBuilder sb = new StringBuilder();
+
+        new JsonDateConverter().toJson(sb, sqlDate);
+
+        assertTrue(sb.toString().contains("2026-03-14"), sb.toString());
+    }
+
     private enum Color {RED, GREEN}
 }

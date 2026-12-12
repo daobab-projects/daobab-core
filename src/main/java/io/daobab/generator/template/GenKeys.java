@@ -19,6 +19,8 @@ public interface GenKeys {
     String TAB_IMPORTS = "__TAB_IMPORTS";
     String TABLES_INITIATED = "__TABLES_INITIATED";
     String TABLE_CAMEL_NAME = "__TABLE_CAMEL_NAME";
+    /** The simple column interface name of a single-column primary key, the method part of {@code col<Name>()}. */
+    String PK_COLUMN_METHOD = "__PK_COLUMN_METHOD";
     String FIELDS = "__FIELDS";
     String CLASS_FULL_NAME = "__CLASS_FULL_NAME";
     String COLUMN_NAME = "__COLUMN_NAME";

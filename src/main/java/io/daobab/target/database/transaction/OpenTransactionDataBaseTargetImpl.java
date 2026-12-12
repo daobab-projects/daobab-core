@@ -9,6 +9,8 @@ import io.daobab.query.base.QuerySpecialParameters;
 import io.daobab.statement.base.IdentifierStorage;
 import io.daobab.target.BaseTarget;
 import io.daobab.target.database.*;
+import io.daobab.target.database.connection.BoundSql;
+import io.daobab.target.database.connection.ConnectionGateway;
 import io.daobab.target.database.connection.ResultSetReader;
 import io.daobab.target.database.converter.DatabaseConverterManager;
 import io.daobab.target.database.converter.dateformat.DatabaseDateConverter;
@@ -32,6 +34,11 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
 
     private final DataBaseTargetLogic db;
     private final Connection conn;
+    // its own, not the database target's: a native query cached here is bound to this transaction, so it must not be
+    // handed out from the shared buffer once the transaction is over
+    private final FrozenQueryBuffer frozenQueryBuffer = new FrozenQueryBuffer();
+    // whether this transaction turned autoCommit off, so it has to turn it back on before returning the connection
+    private final boolean autoCommitTurnedOff;
     private boolean transactionActive;
 
 
@@ -40,12 +47,17 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
         db = target;
         conn = db.getConnection();
         try {
-            conn.setAutoCommit(false);
-            setTransactionActive(true);
+            autoCommitTurnedOff = ConnectionGateway.turnAutoCommitOff(conn);
         } catch (SQLException e) {
+            //no transaction is handed out to close the connection later, so it goes back to the pool right here
+            try {
+                db.closeConnectionPsychically(conn);
+            } catch (RuntimeException closing) {
+                e.addSuppressed(closing);
+            }
             throw new DaobabSQLException(e);
         }
-
+        setTransactionActive(true);
     }
 
     @Override
@@ -90,7 +102,9 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
     public void commit() {
         validateUsable();
         try {
-            conn.commit();
+            //a commit that fails is rolled back here: the usual catch block calls rollback() afterwards, which
+            //is a no-op on a finished transaction
+            ConnectionGateway.endTransaction(conn, true, autoCommitTurnedOff);
         } catch (SQLException e) {
             throw new DaobabSQLException(e);
         } finally {
@@ -114,7 +128,7 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
             return;
         }
         try {
-            conn.rollback();
+            ConnectionGateway.endTransaction(conn, false, autoCommitTurnedOff);
         } catch (SQLException e) {
             throw new DaobabSQLException(e);
         } finally {
@@ -186,8 +200,23 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
     }
 
     @Override
+    public <E extends Entity> BoundSql toBoundDeleteSqlQuery(DataBaseQueryDelete<E> base) {
+        return db.toBoundDeleteSqlQuery(base);
+    }
+
+    @Override
+    public <E extends Entity> BoundSql toBoundSqlQuery(DataBaseQueryBase<E, ?> base) {
+        return db.toBoundSqlQuery(base);
+    }
+
+    @Override
     public String withParameters(FrozenQueryProvider frozenQueryProvider, List<Object> injectionPointList) {
         return db.withParameters(frozenQueryProvider,injectionPointList);
+    }
+
+    @Override
+    public BoundSql toBoundFrozenSqlQuery(FrozenQueryProvider frozenQueryProvider, List<Object> parameters) {
+        return db.toBoundFrozenSqlQuery(frozenQueryProvider, parameters);
     }
 
     @Override
@@ -274,10 +303,15 @@ public class OpenTransactionDataBaseTargetImpl extends BaseTarget implements Ope
         return db.toCallProcedureSqlQuery(procedureName, input, queryTarget);
     }
 
+    @Override
+    public BoundSql toBoundCallProcedureSqlQuery(String procedureName, ProcedureParameters input, QueryTarget queryTarget) {
+        return db.toBoundCallProcedureSqlQuery(procedureName, input, queryTarget);
+    }
+
 
     @Override
     public FrozenQueryBuffer getFrozenQueryBuffer() {
-        return db.getFrozenQueryBuffer();
+        return frozenQueryBuffer;
     }
 
     @Override

@@ -110,6 +110,16 @@ public interface TransactionalTarget extends Target, QueryDataBaseHandler {
      * @return whatever the work returned
      */
     default <Y, T extends TransactionalTarget> Y handleTransactionalTarget(T target, Propagation propagation, BiFunction<QueryHandler, Boolean, Y> jobToDo) {
+        return resolvePropagation(target, propagation, jobToDo);
+    }
+
+    /**
+     * The implementation of {@link #handleTransactionalTarget}, static so that a class which declares a method of
+     * the same signature without implementing this interface (such as {@code AboveMultiEntityTarget}) can share it:
+     * delegating to {@code target.handleTransactionalTarget(...)} from there would dispatch back to that very
+     * method in a subclass that does implement this interface, and recurse forever.
+     */
+    static <Y, T extends TransactionalTarget> Y resolvePropagation(T target, Propagation propagation, BiFunction<QueryHandler, Boolean, Y> jobToDo) {
         //before the propagation is resolved: a finished transaction reports no active transaction, which would
         //otherwise be indistinguishable from a plain target that never had one
         target.validateUsable();

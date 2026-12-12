@@ -2,15 +2,16 @@ package io.daobab.target.database;
 
 import io.daobab.target.database.query.frozen.FrozenDataBaseQueryBase;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class FrozenQueryBuffer {
 
     private final Map<String, FrozenDataBaseQueryBase<?, ?, ?>> cache;
 
     public FrozenQueryBuffer() {
-        cache = new HashMap<>();
+        // shared by every thread using the target
+        cache = new ConcurrentHashMap<>();
     }
 
     public void putFrozenQuery(String query, FrozenDataBaseQueryBase<?, ?, ?> frozenQuery) {

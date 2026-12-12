@@ -13,7 +13,8 @@ import java.time.format.DateTimeFormatter;
  */
 public class JsonLocalDateTimeConverter extends JsonConverter<LocalDateTime> {
 
-    static final String dateTimeFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS";
+    // uuuu (proleptic year), not yyyy (year of era): yyyy cannot parse the year 0 and the years BC back
+    static final String dateTimeFormat = "uuuu-MM-dd'T'HH:mm:ss.SSS";
 
     @Override
     public void toJson(StringBuilder sb, LocalDateTime obj) {

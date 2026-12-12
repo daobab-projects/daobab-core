@@ -12,6 +12,8 @@ import io.daobab.query.base.QuerySpecialParameters;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.buffer.single.EntityList;
 import io.daobab.target.buffer.single.PlateBuffer;
+import io.daobab.target.database.connection.BoundSql;
+import io.daobab.target.database.connection.ConnectionGateway;
 import io.daobab.target.database.connection.QueryResolverTransmitter;
 import io.daobab.target.database.connection.ResultSetReader;
 import io.daobab.target.database.converter.*;
@@ -142,16 +144,17 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
         }
         Connection conn = null;
         boolean commit = false;
+        boolean autoCommitTurnedOff = false;
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
         try {
             conn = getConnection();
             if (transaction && ownsConnection()) {
-                conn.setAutoCommit(false);
+                autoCommitTurnedOff = ConnectionGateway.turnAutoCommitOff(conn);
             }
             if (query.getEntity() != null) query.getEntity().beforeDelete(this);
-            String sqlQuery = toDeleteSqlQuery(query);
-            query.setSentQuery(sqlQuery);
-            int rv = getResultSetReader().execute(sqlQuery, query.getIdentifierStorage().getBoundParameters(), conn, this);
+            BoundSql boundSql = toBoundDeleteSqlQuery(query);
+            query.setSentQuery(boundSql.sql());
+            int rv = getResultSetReader().execute(boundSql.sql(), boundSql.parameters(), conn, this);
             if (query.getEntity() != null) query.getEntity().afterDelete(this);
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 1);
             commit = true;
@@ -160,7 +163,7 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             if (isStatisticCollectingEnabled()) getStatisticCollector().error(query, e);
             throw new DaobabSQLException(e);
         } finally {
-            finalConnectionClose(conn, transaction, commit);
+            finalConnectionClose(conn, transaction, commit, autoCommitTurnedOff);
         }
     }
 
@@ -171,11 +174,12 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
         }
         Connection conn = null;
         boolean commit = false;
+        boolean autoCommitTurnedOff = false;
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
         try {
             conn = getConnection();
             if (transaction && ownsConnection()) {
-                conn.setAutoCommit(false);
+                autoCommitTurnedOff = ConnectionGateway.turnAutoCommitOff(conn);
             }
             if (query.getEntity() != null) query.getEntity().beforeUpdate(this);
             QuerySpecialParameters q = toUpdateSqlQuery(query);
@@ -189,7 +193,7 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             if (isStatisticCollectingEnabled()) getStatisticCollector().error(query, e);
             throw new DaobabSQLException(e);
         } finally {
-            finalConnectionClose(conn, transaction, commit);
+            finalConnectionClose(conn, transaction, commit, autoCommitTurnedOff);
         }
     }
 
@@ -199,11 +203,12 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
         Connection conn = null;
         PrimaryKey pk = null;
         boolean commit = false;
+        boolean autoCommitTurnedOff = false;
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
         try {
             conn = getConnection();
             if (transaction && ownsConnection()) {
-                conn.setAutoCommit(false);
+                autoCommitTurnedOff = ConnectionGateway.turnAutoCommitOff(conn);
             }
             if (query.isPkResolved()) {
                 pk = (PrimaryKey) query.getEntity();
@@ -238,7 +243,7 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             if (isStatisticCollectingEnabled()) getStatisticCollector().error(query, e);
             throw new DaobabSQLException(e);
         } finally {
-            finalConnectionClose(conn, transaction, commit);
+            finalConnectionClose(conn, transaction, commit, autoCommitTurnedOff);
         }
     }
 
@@ -270,39 +275,37 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
     }
 
     /**
+     * Ends the work done on the connection without touching its autoCommit, see
+     * {@link #finalConnectionClose(Connection, boolean, boolean, boolean)}.
+     */
+    default void finalConnectionClose(Connection conn, boolean transaction, boolean commit) {
+        finalConnectionClose(conn, transaction, commit, false);
+    }
+
+    /**
      * Ends the work done on the connection: a transactional call is committed when {@code commit} is set and
      * rolled back otherwise, and the connection is closed either way. A statement that threw must never be
      * committed, so the callers pass {@code false} whenever the operation did not run to its end.
      *
-     * @param conn        the connection to finish with, may be {@code null}
-     * @param transaction whether the operation ran inside a transaction of its own
-     * @param commit      {@code true} to commit that transaction, {@code false} to roll it back
+     * @param conn                the connection to finish with, may be {@code null}
+     * @param transaction         whether the operation ran inside a transaction of its own
+     * @param commit              {@code true} to commit that transaction, {@code false} to roll it back
+     * @param autoCommitTurnedOff what {@link ConnectionGateway#turnAutoCommitOff} returned when the transaction
+     *                            started: autoCommit is turned back on before the connection goes back to the pool
      */
-    default void finalConnectionClose(Connection conn, boolean transaction, boolean commit) {
+    default void finalConnectionClose(Connection conn, boolean transaction, boolean commit, boolean autoCommitTurnedOff) {
         if (!ownsConnection()) {
             //the connection is borrowed from an open transaction: that transaction decides when to commit and
             //when to close. A failed statement simply propagates, leaving the decision to the transaction owner.
             return;
         }
         if (conn != null) {
-            try {
+            //closed whatever ending the transaction throws: a failed rollback used to skip the close and leak it
+            try (conn) {
                 if (transaction) {
-                    if (commit) {
-                        conn.commit();
-                    } else {
-                        conn.rollback();
-                    }
+                    ConnectionGateway.endTransaction(conn, commit, autoCommitTurnedOff);
                 }
-                if (!conn.isClosed()) conn.close();
-
             } catch (SQLException e) {
-                try {
-                    if (transaction) conn.rollback();
-                    if (!conn.isClosed()) conn.close();
-                } catch (SQLException ext) {
-                    //todo: specify non transactional close exception
-                    throw new DaobabSQLException("Rollback problem.", ext);
-                }
                 throw new DaobabSQLException(e);
             }
         }
@@ -321,10 +324,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             PreparedStatement stmt = null;
             if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
             try {
-                String sqlQuery = toSqlQuery(s);
-                query.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
-                rsReader.bindParameters(stmt, s.getIdentifierStorage().getBoundParameters());
+                BoundSql boundSql = toBoundSqlQuery(s);
+                query.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                rsReader.bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 Column column = s.getFields().getFirst().getColumn();
@@ -355,9 +358,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             ResultSetReader rsReader = getResultSetReader();
             PreparedStatement stmt = null;
             try {
-                String sqlQuery = withParameters(frozenQuery, parameters);
-                frozenQuery.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
+                BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+                frozenQuery.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                getResultSetReader().bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
@@ -389,10 +393,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             PreparedStatement stmt = null;
             List<F> rv = new ArrayList<>();
             try {
-                String sqlQuery = toSqlQuery(s);
-                query.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
-                rsReader.bindParameters(stmt, s.getIdentifierStorage().getBoundParameters());
+                BoundSql boundSql = toBoundSqlQuery(s);
+                query.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                rsReader.bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
                 Column<?, ?, ?> column = s.getFields().getFirst().getColumn();
 
@@ -422,9 +426,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             PreparedStatement stmt = null;
             List<F> rv = new ArrayList<>();
             try {
-                String sqlQuery = withParameters(frozenQuery, parameters);
-                frozenQuery.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
+                BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+                frozenQuery.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                getResultSetReader().bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 while (rs.next()) {
@@ -455,10 +460,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             List<E> rv = new ArrayList<>();
             ResultSetReader rsReader = getResultSetReader();
             try {
-                String sqlQuery = toSqlQuery(entityQuery);
-                entityQuery.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
-                rsReader.bindParameters(stmt, entityQuery.getIdentifierStorage().getBoundParameters());
+                BoundSql boundSql = toBoundSqlQuery(entityQuery);
+                entityQuery.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                rsReader.bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 E entityInstance = EntityCreator.createEntity(clazz);
@@ -540,9 +545,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             List<E> rv = new ArrayList<>();
             ResultSetReader rsReader = getResultSetReader();
             try {
-                String sqlQuery = withParameters(frozenQuery, parameters);
-                frozen.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
+                BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+                frozen.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                getResultSetReader().bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 List<TableColumn> columns = frozen.unfreeze().getFields();
@@ -609,9 +615,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             Class<E> clazz = frozen.getEntityClass();
             PreparedStatement stmt = null;
             try {
-                String sqlQuery = withParameters(frozenQuery, parameters);
-                frozen.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
+                BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+                frozen.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                getResultSetReader().bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
@@ -646,10 +653,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             Class<E> clazz = queryEntity.getEntityClass();
             PreparedStatement stmt = null;
             try {
-                String sqlQuery = toSqlQuery(queryEntity);
-                queryEntity.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
-                rsReader.bindParameters(stmt, queryEntity.getIdentifierStorage().getBoundParameters());
+                BoundSql boundSql = toBoundSqlQuery(queryEntity);
+                queryEntity.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                rsReader.bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
@@ -734,9 +741,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             if (isStatisticCollectingEnabled()) getStatisticCollector().send(frozen);
 
             try {
-                String sqlQuery = withParameters(frozenQuery, parameters);
-                frozen.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
+                BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+                frozen.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                getResultSetReader().bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
@@ -770,10 +778,10 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             }
 
             try {
-                String sqlQuery = toSqlQuery(queryPlate);
-                queryPlate.setSentQuery(sqlQuery);
-                stmt = conn.prepareStatement(sqlQuery);
-                rsReader.bindParameters(stmt, queryPlate.getIdentifierStorage().getBoundParameters());
+                BoundSql boundSql = toBoundSqlQuery(queryPlate);
+                queryPlate.setSentQuery(boundSql.sql());
+                stmt = conn.prepareStatement(boundSql.sql());
+                rsReader.bindParameters(stmt, boundSql.parameters());
                 ResultSet rs = stmt.executeQuery();
 
                 if (rs.next()) {
@@ -854,11 +862,12 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
 
         try {
             conn = this.getConnection();
-            String sqlQuery = withParameters(frozenQuery, parameters);
-            frozenQuery.setSentQuery(sqlQuery);
-            stmt = conn.prepareStatement(sqlQuery);
+            BoundSql boundSql = toBoundFrozenSqlQuery(frozenQuery, parameters);
+            frozenQuery.setSentQuery(boundSql.sql());
+            stmt = conn.prepareStatement(boundSql.sql());
+            getResultSetReader().bindParameters(stmt, boundSql.parameters());
             ResultSet rs = stmt.executeQuery();
-            getLog().debug(format("readPlateList executed statement: %s", sqlQuery));
+            getLog().debug(format("readPlateList executed statement: %s", boundSql.sql()));
 
             while (rs.next()) {
                 plateList.add(rsReader.readPlate(rs, fields, typeConverters));
@@ -901,12 +910,12 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
 
         try {
             conn = this.getConnection();
-            String sqlQuery = toSqlQuery(query);
-            query.setSentQuery(sqlQuery);
-            stmt = conn.prepareStatement(sqlQuery);
-            rsReader.bindParameters(stmt, query.getIdentifierStorage().getBoundParameters());
+            BoundSql boundSql = toBoundSqlQuery(query);
+            query.setSentQuery(boundSql.sql());
+            stmt = conn.prepareStatement(boundSql.sql());
+            rsReader.bindParameters(stmt, boundSql.parameters());
             ResultSet rs = stmt.executeQuery();
-            getLog().debug(format("readPlateList executed statement: %s", sqlQuery));
+            getLog().debug(format("readPlateList executed statement: %s", boundSql.sql()));
 
             while (rs.next()) {
                 rv.add(rsReader.readPlate(rs, fields, typeConvertersArr));
@@ -946,7 +955,8 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
     default <O extends ProcedureParameters, I extends ProcedureParameters> O callProcedure(String name, I in, O outEmpty) {
         List<Column> columns = new ArrayList<>(outEmpty.getColumns());
         getAccessProtector().removeViolatedColumns(columns, OperationType.READ);
-        String query = toCallProcedureSqlQuery(name, in, this);
+        BoundSql call = toBoundCallProcedureSqlQuery(name, in, this);
+        String query = call.sql();
 
         return doSthOnConnection(query, (procedureSql, conn) -> {
             PreparedStatement stmt = null;
@@ -956,6 +966,7 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
             }
             try {
                 stmt = conn.prepareStatement(procedureSql);
+                getResultSetReader().bindParameters(stmt, call.parameters());
 
                 ResultSet rs = stmt.executeQuery();
 

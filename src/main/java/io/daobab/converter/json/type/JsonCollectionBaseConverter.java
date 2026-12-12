@@ -30,7 +30,12 @@ public abstract class JsonCollectionBaseConverter<C extends Collection> extends 
     public void toJson(StringBuilder sb, C obj) {
         sb.append("[");
         for (Iterator<?> it = obj.iterator(); it.hasNext(); ) {
-            innerTypeConverter.toJson(sb, it.next());
+            Object element = it.next();
+            if (element == null) {
+                sb.append("null");
+            } else {
+                innerTypeConverter.toJson(sb, element);
+            }
             if (it.hasNext()) {
                 sb.append(",");
             }
@@ -112,7 +117,8 @@ public abstract class JsonCollectionBaseConverter<C extends Collection> extends 
             return result;
         }
         for (String element : splitTopLevel(js)) {
-            result.add(innerTypeConverter.fromJson(unwrap(element)));
+            //a bare null is a null element; a quoted "null" is the text
+            result.add("null".equals(element.trim()) ? null : innerTypeConverter.fromJson(unwrap(element)));
         }
         return result;
     }

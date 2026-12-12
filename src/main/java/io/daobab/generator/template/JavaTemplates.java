@@ -18,12 +18,12 @@ class JavaTemplates {
     public static final String PK_COL_METHOD_TEMP =
             "\n\t@Override" +
                     "\n\tpublic Column< " + GenKeys.TABLE_NAME + ", " + GenKeys.PK_TYPE_IMPORT + ", " + GenKeys.INTERFACE_NAME + "> colID() {" +
-                    "\n\t\treturn col" + GenKeys.INTERFACE_NAME + "();" +
+                    "\n\t\treturn col" + GenKeys.PK_COLUMN_METHOD + "();" +
                     "\n\t}" +
                     "\n" +
                     "\n\t@Override" +
                     "\n\tpublic int hashCode() {" +
-                    "\n\t\treturn Objects.hashCode(getId());" +
+                    "\n\t\treturn java.util.Objects.hashCode(getId());" +
                     "\n\t}" +
                     "\n" +
                     "\n\t@Override" +
@@ -32,7 +32,7 @@ class JavaTemplates {
                     "\n\t\tif (obj == null) return false;" +
                     "\n\t\tif (getClass() != obj.getClass()) return false;" +
                     "\n\t\tPrimaryKey<?, ?, ?> other = (PrimaryKey<?, ?, ?>) obj;" +
-                    "\n\t\treturn Objects.equals(getId(), other.getId());" +
+                    "\n\t\treturn java.util.Objects.equals(getId(), other.getId());" +
                     "\n\t}" +
                     "\n" +
                     "\n";
@@ -166,7 +166,6 @@ class JavaTemplates {
     static final String DTO_CLASS_TEMP = "package " + GenKeys.DTO_PACKAGE + ";" +
             "\n" +
             "\n" + GenKeys.TYPE_IMPORTS +
-            "\nimport java.util.Objects;" +
             "\n" +
             "\npublic record " + GenKeys.DTO_NAME + "(" +
             "\n" + GenKeys.DTO_RECORD_COMPONENTS +

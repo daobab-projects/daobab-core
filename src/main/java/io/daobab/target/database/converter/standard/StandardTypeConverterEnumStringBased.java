@@ -53,7 +53,7 @@ public class StandardTypeConverterEnumStringBased<E extends Enum & StringBasedEn
     @SuppressWarnings("unchecked")
     @Override
     public String convertWritingTarget(Enum to) {
-        return to == null ? null : "'" + ((E) to).getValue() + "'";
+        return to == null ? null : StandardTypeConverterString.valueStringToSQL(((E) to).getValue());
     }
 
     /** Binds the constant's string code, or {@code null}. */

@@ -58,12 +58,13 @@ class KotlinTableAndDtoGenerationTest {
         String dtoSource = Files.readString(dtoFile);
         assertTrue(dtoSource.contains("package gentest.dto"), dtoSource);
         assertTrue(dtoSource.contains("data class ModelItem("), dtoSource);
-        assertTrue(dtoSource.contains("val modelItemId: Int,"), dtoSource);
+        //every property is nullable: toDto() of an entity not inserted yet (no generated key) threw a NullPointerException
+        assertTrue(dtoSource.contains("val modelItemId: Int? = null,"), dtoSource);
         assertTrue(dtoSource.contains("val description: String? = null,"), dtoSource);
-        assertTrue(dtoSource.contains("val createDateTime: Timestamp"), dtoSource);
+        assertTrue(dtoSource.contains("val createDateTime: Timestamp? = null"), dtoSource);
         assertTrue(dtoSource.contains("import java.sql.Timestamp"), dtoSource);
         //DTO equality on the primary key
-        assertTrue(dtoSource.contains("override fun hashCode() = modelItemId.hashCode()"), dtoSource);
+        assertTrue(dtoSource.contains("override fun hashCode() = modelItemId?.hashCode() ?: 0"), dtoSource);
         assertTrue(dtoSource.contains("return modelItemId == other.modelItemId"), dtoSource);
     }
 

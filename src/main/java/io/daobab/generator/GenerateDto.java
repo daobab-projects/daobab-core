@@ -105,26 +105,30 @@ class GenerateDto {
         return sb.toString();
     }
 
-    /** The Kotlin data-class constructor properties (nullable ones default to {@code null}). */
+    /**
+     * The Kotlin data-class constructor properties, all nullable and defaulting to {@code null}: an entity not
+     * inserted yet has no generated key, nor a value the database would default, and a non-null property made
+     * {@code toDto()} throw a NullPointerException on it (the Java record's boxed components take a null).
+     */
     private static String getKotlinFields(GenerateTable table) {
         return table.getColumnList().stream()
-                .map(gc -> "\tval " + fieldOf(gc) + ": " + kotlinTypeOf(gc)
-                        + (isNullable(table, gc) ? "? = null" : ""))
+                .map(gc -> "\tval " + fieldOf(gc) + ": " + kotlinTypeOf(gc) + "? = null")
                 .collect(Collectors.joining(",\n"));
     }
 
     /**
-     * A single primary key keeps the DTO equality on the key; otherwise the data class defaults
-     * (all the fields) stay, matching the Java DTO behaviour.
+     * A single primary key keeps the DTO equality on the key; otherwise the data class defaults (all the fields)
+     * stay, matching the Java DTO behaviour - unless a field is an array, which a data class compares by reference:
+     * then all the fields are compared, the arrays by their content.
      */
     private static String getKotlinEqualsHashCode(GenerateTable table, String dtoName) {
         List<GenerateColumn> primaryKeys = table.getPrimaryKeys();
         if (primaryKeys == null || primaryKeys.size() != 1) {
-            return "";
+            return hasArrayField(table) ? getKotlinAllFieldsEqualsHashCode(table, dtoName) : "";
         }
         GenerateColumn pk = primaryKeys.getFirst();
         String pkField = fieldOf(pk);
-        String hashBody = isNullable(table, pk) ? pkField + "?.hashCode() ?: 0" : pkField + ".hashCode()";
+        String hashBody = pkField + "?.hashCode() ?: 0";
 
         return " {" +
                 "\n" +
@@ -139,9 +143,34 @@ class GenerateDto {
                 "\n}";
     }
 
-    /** Whether the column is nullable in this table. */
-    private static boolean isNullable(GenerateTable table, GenerateColumn gc) {
-        return gc.getColumnInTableOrCreate(table.getTableName()).isNullable();
+    /** The data class {@code equals}/{@code hashCode} on all the fields, comparing the arrays by their content. */
+    private static String getKotlinAllFieldsEqualsHashCode(GenerateTable table, String dtoName) {
+        List<GenerateColumn> columns = table.getColumnList();
+        String hash = columns.stream()
+                .map(gc -> gc.getFieldClass().isArray() ? fieldOf(gc) + ".contentHashCode()" : fieldOf(gc) + ".hashCode()")
+                .reduce((a, b) -> "31 * (" + a + ") + " + b)
+                .orElse("0");
+        String equal = columns.stream()
+                .map(gc -> gc.getFieldClass().isArray()
+                        ? fieldOf(gc) + ".contentEquals(other." + fieldOf(gc) + ")"
+                        : fieldOf(gc) + " == other." + fieldOf(gc))
+                .collect(Collectors.joining(" && "));
+        return " {" +
+                "\n" +
+                "\n\toverride fun hashCode() = " + hash +
+                "\n" +
+                "\n\toverride fun equals(other: Any?): Boolean {" +
+                "\n\t\tif (this === other) return true" +
+                "\n\t\tif (other == null || javaClass != other.javaClass) return false" +
+                "\n\t\tother as " + dtoName +
+                "\n\t\treturn " + equal +
+                "\n\t}" +
+                "\n}";
+    }
+
+    /** Whether a column of the table is an array (e.g. {@code byte[]} of a BLOB). */
+    private static boolean hasArrayField(GenerateTable table) {
+        return table.getColumnList().stream().anyMatch(gc -> gc.getFieldClass().isArray());
     }
 
     /** The Kotlin type of the column ({@code Integer} → {@code Int}, {@code byte[]} → {@code ByteArray}). */
@@ -185,19 +214,20 @@ class GenerateDto {
 
     /**
      * The Java DTO {@code equals}/{@code hashCode} override on the single primary key. A composite key (or none)
-     * returns an empty string, keeping the record's default all-component equality.
+     * keeps the record's default all-component equality - unless a component is an array, which a record compares
+     * by reference: then all the components are compared, the arrays by their content.
      */
     private static String getEqualsHashCode(GenerateTable table, String dtoName) {
         List<GenerateColumn> primaryKeys = table.getPrimaryKeys();
         boolean singlePk = primaryKeys != null && primaryKeys.size() == 1;
         if (!singlePk) {
-            return "";
+            return hasArrayField(table) ? getAllComponentsEqualsHashCode(table, dtoName) : "";
         }
 
         String pkField = fieldOf(primaryKeys.getFirst());
         return "\t@Override" +
                 "\n\tpublic int hashCode() {" +
-                "\n\t\treturn Objects.hashCode(" + pkField + ");" +
+                "\n\t\treturn java.util.Objects.hashCode(" + pkField + ");" +
                 "\n\t}" +
                 "\n" +
                 "\n\t@Override" +
@@ -205,7 +235,35 @@ class GenerateDto {
                 "\n\t\tif (this == obj) return true;" +
                 "\n\t\tif (obj == null || getClass() != obj.getClass()) return false;" +
                 "\n\t\t" + dtoName + " other = (" + dtoName + ") obj;" +
-                "\n\t\treturn Objects.equals(" + pkField + ", other." + pkField + ");" +
+                "\n\t\treturn java.util.Objects.equals(" + pkField + ", other." + pkField + ");" +
+                "\n\t}";
+    }
+
+    /** The record {@code equals}/{@code hashCode} on all the components, comparing the arrays by their content. */
+    private static String getAllComponentsEqualsHashCode(GenerateTable table, String dtoName) {
+        List<GenerateColumn> columns = table.getColumnList();
+        String hash = columns.stream()
+                .map(gc -> gc.getFieldClass().isArray()
+                        ? "java.util.Arrays.hashCode(" + fieldOf(gc) + ")"
+                        : "java.util.Objects.hashCode(" + fieldOf(gc) + ")")
+                .reduce((a, b) -> "31 * (" + a + ") + " + b)
+                .orElse("0");
+        String equal = columns.stream()
+                .map(gc -> gc.getFieldClass().isArray()
+                        ? "java.util.Arrays.equals(" + fieldOf(gc) + ", other." + fieldOf(gc) + ")"
+                        : "java.util.Objects.equals(" + fieldOf(gc) + ", other." + fieldOf(gc) + ")")
+                .collect(Collectors.joining("\n\t\t\t\t&& "));
+        return "\t@Override" +
+                "\n\tpublic int hashCode() {" +
+                "\n\t\treturn " + hash + ";" +
+                "\n\t}" +
+                "\n" +
+                "\n\t@Override" +
+                "\n\tpublic boolean equals(Object obj) {" +
+                "\n\t\tif (this == obj) return true;" +
+                "\n\t\tif (obj == null || getClass() != obj.getClass()) return false;" +
+                "\n\t\t" + dtoName + " other = (" + dtoName + ") obj;" +
+                "\n\t\treturn " + equal + ";" +
                 "\n\t}";
     }
 

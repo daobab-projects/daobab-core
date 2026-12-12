@@ -24,7 +24,9 @@ public @interface DaobabColumn {
     String name() default "";
 
     /**
-     * Marks the primary key column. At most one column of the definition may be a primary key.
+     * Marks a primary key column. When several columns of the definition are marked, they form a composite key:
+     * the entity implements {@code PrimaryCompositeKey} and a generated {@code XxxKey} interface groups the key
+     * columns (one column gives a plain {@code PrimaryKey}).
      */
     boolean primaryKey() default false;
 

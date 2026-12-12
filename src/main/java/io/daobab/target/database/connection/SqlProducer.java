@@ -33,6 +33,8 @@ import io.daobab.target.database.query.frozen.DaoParam;
 import io.daobab.target.database.query.frozen.FrozenQueryProvider;
 import io.daobab.target.database.query.frozen.ParameterInjectionPoint;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.*;
@@ -80,13 +82,16 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     }
 
 
-    @SuppressWarnings("java:S3776")
     default <E extends Entity> String toDeleteSqlQuery(DataBaseQueryDelete<E> base) {
+        return toBoundDeleteSqlQuery(base).sql();
+    }
 
-        IdentifierStorage storage = base.getIdentifierStorage();
-        storage.clearBoundParameters();
+    @SuppressWarnings("java:S3776")
+    default <E extends Entity> BoundSql toBoundDeleteSqlQuery(DataBaseQueryDelete<E> base) {
+
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
         StringBuilder sb = new StringBuilder();
-        boolean useAliases = !DictDatabaseType.MYSQL.equals(this.getDataBaseProductName());
+        boolean mySql = DictDatabaseType.MYSQL.equals(this.getDataBaseProductName());
 
         if (base._calcJoins) {
             List<String> from = new ArrayList<>();
@@ -94,8 +99,17 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             base.setJoins(JoinTracker.calculateJoins(this, getTables(), from, (base.getWhereWrapper() == null ? new HashSet<>() : base.getWhereWrapper().getAllDaoInWhereClause(this)), base.getJoins()));
         }
 
+        //MySQL refuses an alias in a single table delete (before 8.0.16), so such a delete names no alias anywhere:
+        //neither in the where clause nor in the order or a function. Several tables take the "delete alias from" form.
+        boolean singleTable = base.getJoins().isEmpty() && (base.getWhereWrapper() == null
+                || base.getWhereWrapper().getAllDaoInWhereClause(this).stream().allMatch(base.getEntityName()::equals));
+        boolean useAliases = !(mySql && singleTable);
+        if (!useAliases) {
+            storage.renderColumnsWithoutAlias();
+        }
+
         sb.append("delete ");
-        if (useDeleteSyntaxWithTableIdentifier()) {
+        if (useDeleteSyntaxWithTableIdentifier() || (mySql && !singleTable)) {
             sb.append(storage.getIdentifierFor(base.getEntityName()));
             sb.append(SPACE);
         } else {
@@ -136,7 +150,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
         String query = sb.toString();
         logQuery(query, base.isLogQueryEnabled());
-        return query;
+        return new BoundSql(query, storage.getBoundParameters());
     }
 
     @SuppressWarnings("java:S3776")
@@ -204,11 +218,11 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         }
 
         if (select) {
-            DataBaseQueryBase<?, ?> selectQuery = (DataBaseQueryBase<?, ?>) base.getSelectQuery();
-            sb.append(toSqlQuery(selectQuery));
+            BoundSql selectQuery = toBoundSqlQuery((DataBaseQueryBase<?, ?>) base.getSelectQuery());
+            sb.append(selectQuery.sql());
 
             //parameters collected during the inner select generation become PreparedStatement parameters
-            for (Object boundParameter : selectQuery.getIdentifierStorage().getBoundParameters()) {
+            for (Object boundParameter : selectQuery.parameters()) {
                 addSpecialParameter(rv, boundParameter);
             }
         }
@@ -254,8 +268,13 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         return rv;
     }
 
-    //TODO: JavaTime
-    //no need TypeConverter here
+    /**
+     * Renders a procedure argument as a SQL literal.
+     *
+     * @deprecated no longer used: {@link #toBoundCallProcedureSqlQuery} binds the arguments as parameters, and a
+     * string literal rendered here is not safe on MySQL (only apostrophes are escaped)
+     */
+    @Deprecated(since = "1.8.3")
     default StringBuilder toProcedureSQL(Object val, StringBuilder values, QueryTarget target) {
         if (val == null) {
             values.append(NULL);
@@ -278,8 +297,21 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     }
 
     default <E extends Entity> String toSqlQuery(DataBaseQueryBase<E, ?> base) {
-        base.getIdentifierStorage().clearBoundParameters();
-        return toSqlQuery(base, base.getIdentifierStorage());
+        return toSqlQuery(base, base.getIdentifierStorage().copyForGeneration());
+    }
+
+    /**
+     * {@inheritDoc} Generated on a copy of the query's storage, so the query object itself is left untouched.
+     *
+     * @throws DaobabException when the query has {@link DaoParam}s, which only a frozen query can be given values for
+     */
+    default <E extends Entity> BoundSql toBoundSqlQuery(DataBaseQueryBase<E, ?> base) {
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
+        String sql = toSqlQuery(base, storage);
+        if (storage.getBoundParameters().stream().anyMatch(ParameterInjectionPoint.class::isInstance)) {
+            throw new DaobabException("The query has parameters (DaoParam): freeze it and run it withParameters(...)");
+        }
+        return new BoundSql(sql, storage.getBoundParameters());
     }
 
     @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
@@ -456,8 +488,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
         StringBuilder sb = new StringBuilder();
 
-        IdentifierStorage storage = base.getIdentifierStorage();
-        storage.clearBoundParameters();
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
 
         sb.append("update ")
                 .append(base.getEntityName())
@@ -504,11 +535,6 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
             if (value == null) {
                 sb.append(NULL).append(" ");
-            } else if (storage.isInlineParameters()) {
-                sb.append(typeConverter.convertWritingTarget(value));
-                if (typeConverter.needParameterConversion()) {
-                    addSpecialParameter(rv, value);
-                }
             } else {
                 appendValueExpression(sb, value, typeConverter, storage);
             }
@@ -527,16 +553,15 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         StringBuilder sb = new StringBuilder();
 
         if (DictDatabaseType.ORACLE.equals(databaseEngine)) {
-            sb.append(" ROWNUM <= '");
+            //a number, not a quoted literal: a limit given as a DaoParam becomes a placeholder, and '?' is no placeholder
+            sb.append(" ROWNUM <= ");
             appendLimitValue(limit, sb, storage);
-            sb.append("' ");
+            sb.append(SPACE);
             sb.append(limit.getOffset() > 0 ? "and ROWNUM >" + limit.getOffset() : "");
         } else if (DictDatabaseType.MYSQL.equals(databaseEngine)) {
-            if (limit.isDaoParamInUse()) {
-                appendLimitValue(limit, sb, storage);
-            } else {
-                sb.append(LIMIT).append(limit.getOffset() > 0 ? limit.getOffset() + COMMA : "").append(limit.getLimit());
-            }
+            //the limit keyword used to be left out for a limit given as a DaoParam
+            sb.append(LIMIT).append(limit.getOffset() > 0 ? limit.getOffset() + COMMA : "");
+            appendLimitValue(limit, sb, storage);
         } else if (DictDatabaseType.PostgreSQL.equals(databaseEngine) || DictDatabaseType.H2.equals(databaseEngine)) {
             sb.append(LIMIT);
             appendLimitValue(limit, sb, storage);
@@ -584,9 +609,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                         .append(order.getOrderKindForPointer(i));
             } else {
                 Column<?, ?, ?> field = (Column<?, ?, ?>) orderedField;
-                sb.append(storage.getIdentifierFor(getEntityName(field.entityClass())));
-                sb.append(DOT);
-                sb.append(field.getColumnName());
+                sb.append(storage.getIdentifierForColumn(this, field));
                 sb.append(SPACE);
                 sb.append(order.getOrderKindForPointer(i));
             }
@@ -632,8 +655,11 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                     appendKey(sb, storage, keyFromWrapper, relation, useAliases);
                     QueryExpressionProvider<?> queryExpressionProvider = (QueryExpressionProvider<?>) value;
                     DataBaseQueryBase<? extends Entity, ?> innerQueryBase = queryExpressionProvider.getInnerQuery();
-                    storage.shareParametersWith(innerQueryBase.getIdentifierStorage());
-                    sb.append(OPEN_BRACKET).append(toSqlQuery(innerQueryBase)).append(CLOSED_BRACKET);
+                    //a copy of the inner query's storage, collecting into this query's parameters: the inner query
+                    //object stays untouched, so it may be run on its own, even at the same time, with its own values
+                    IdentifierStorage innerStorage = innerQueryBase.getIdentifierStorage().copyForGeneration();
+                    storage.shareParametersWith(innerStorage);
+                    sb.append(OPEN_BRACKET).append(toSqlQuery(innerQueryBase, innerStorage)).append(CLOSED_BRACKET);
                     continue;
                 }
                 if (value instanceof FieldsProvider fieldsProvider) {
@@ -698,27 +724,28 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     }
 
     /**
-     * Renders a single value into the query.
-     * By default a '?' placeholder is appended and the value is collected in the storage,
-     * to be bound later on the PreparedStatement.
-     * When the storage works in the inline mode (frozen queries), the value is rendered
-     * as a SQL literal like before.
+     * Renders a single value into the query: a '?' placeholder is appended and the value is collected in the
+     * storage, to be bound later on the PreparedStatement.
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     default void appendValueExpression(StringBuilder sb, Object value, DatabaseTypeConverter typeConverter, IdentifierStorage storage) {
-        if (storage.isInlineParameters()) {
-            sb.append(typeConverter.convertWritingTarget(value));
-        } else {
-            sb.append(QUESTION_MARK);
-            storage.addBoundParameter(typeConverter == null ? value : typeConverter.convertWritingParameter(value));
-        }
+        sb.append(QUESTION_MARK);
+        storage.addBoundParameter(typeConverter == null ? value : typeConverter.convertWritingParameter(value));
     }
 
+    /**
+     * Renders a {@link DaoParam} as a marker, which a frozen query turns into placeholders once the parameter's
+     * value is given (see {@link #toBoundFrozenSqlQuery}). Its injection point takes the place of the value among
+     * the bound parameters, so values and parameters keep the order of the SQL, sub queries included.
+     */
     default void toSql(DaoParam daoParam, TypeConverter<?, ?> typeConverter, StringBuilder sb, IdentifierStorage storage) {
-        sb.append("~~~")
-                .append(daoParam.getKey())
-                .append("~~~");
+        sb.append(parameterMarker(daoParam));
         storage.registerParameter(daoParam, typeConverter);
+        storage.addBoundParameter(new ParameterInjectionPoint(daoParam, typeConverter));
+    }
+
+    private static String parameterMarker(DaoParam daoParam) {
+        return "~~~" + daoParam.getKey() + "~~~";
     }
 
     /**
@@ -736,26 +763,58 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
     @SuppressWarnings("rawtypes")
     default StringBuilder convertCollection(Collection<?> list, DatabaseTypeConverter databaseTypeConverter, IdentifierStorage storage) {
+        return convertCollection(list, databaseTypeConverter, storage.getBoundParameters());
+    }
+
+    /**
+     * The most values of an IN list bound as parameters. A longer list of whole numbers or decimals is written
+     * into the SQL instead: a database caps the parameters of one statement (Microsoft SQL Server at 2100,
+     * PostgreSQL at 32767 or 65535 depending on the driver), and a number literal cannot carry an injection.
+     */
+    default int maxBoundInListSize() {
+        return 100;
+    }
+
+    /**
+     * Renders an IN list, collecting its parameters into {@code parameters}. A {@code null} element is left out,
+     * since {@code x in (null)} never matches anyway.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    default StringBuilder convertCollection(Collection<?> list, TypeConverter typeConverter, List<Object> parameters) {
+        List<Object> values = new ArrayList<>();
+        if (list != null) {
+            for (Object value : list) {
+                if (value != null) {
+                    values.add(typeConverter == null ? value : typeConverter.convertWritingParameter(value));
+                }
+            }
+        }
         StringBuilder sb = new StringBuilder();
-        if (list == null || list.isEmpty()) {
+        if (values.isEmpty()) {
             sb.append("('')");
             return sb;
         }
-        int counter = 0;
+        boolean literals = values.size() > maxBoundInListSize() && values.stream().allMatch(SqlProducer::isNumberLiteral);
         sb.append(OPEN_BRACKET);
-
-        for (Object value : list) {
-            if (value != null) {
-                appendValueExpression(sb, value, databaseTypeConverter, storage);
-            }
-            counter++;
-            if (counter < list.size()) {
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
                 sb.append(COMMA);
+            }
+            Object value = values.get(i);
+            if (literals) {
+                sb.append(value instanceof BigDecimal decimal ? decimal.toPlainString() : value.toString());
+            } else {
+                sb.append(QUESTION_MARK);
+                parameters.add(value);
             }
         }
         sb.append(CLOSED_BRACKET);
-
         return sb;
+    }
+
+    private static boolean isNumberLiteral(Object value) {
+        return value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte
+                || value instanceof BigInteger || value instanceof BigDecimal;
     }
 
     default <E extends Entity, F> StringBuilder toInnerQueryExpression(IdentifierStorage storage, InnerQueryFields<E, F> innerQuery) {
@@ -890,6 +949,24 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         }
     }
 
+    /**
+     * Renders a value as a quoted SQL string literal for this database. Apostrophes are doubled everywhere, and on
+     * MySQL and MariaDB backslashes are doubled too: there a backslash escapes the next character, so
+     * {@code \' OR 1=1 -- } would otherwise end the literal. Values are bound as parameters wherever the SQL allows
+     * it; this is only for the few places where it does not, such as function arguments.
+     */
+    default String toSqlStringLiteral(Object value) {
+        if (value == null) {
+            return NULL;
+        }
+        String text = value.toString();
+        String databaseEngine = getDataBaseProductName();
+        if (DictDatabaseType.MYSQL.equals(databaseEngine) || "MariaDB".equalsIgnoreCase(databaseEngine)) {
+            text = text.replace("\\", "\\\\");
+        }
+        return APOSTROPHE + text.replace(APOSTROPHE, "''") + APOSTROPHE;
+    }
+
     @SuppressWarnings("rawtypes")
     default StringBuilder objectToSomeInFunctions(Object secondColumn, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
@@ -900,8 +977,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             } else if (secondColumn instanceof Column col) {
                 sb.append(storage.getIdentifierForColumn(this, col));
             } else if (secondColumn instanceof String) {
-                //valueStringToSQL already returns a quoted literal
-                sb.append(StandardTypeConverterString.valueStringToSQL(secondColumn));
+                sb.append(toSqlStringLiteral(secondColumn));
             } else if (secondColumn instanceof FunctionKey sc) {
                 sb.append((sc).getKey());
             } else {
@@ -958,15 +1034,48 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     }
 
     @Override
-    //TODO: check null
     default String toCallProcedureSqlQuery(String procedureName, ProcedureParameters input, QueryTarget target) {
-        return "call " + procedureName + SPACE + OPEN_BRACKET +
-                input.getValues().stream().map(o -> toProcedureSQL(o, new StringBuilder(), target).toString()).collect(Collectors.joining(",")) +
-                CLOSED_BRACKET;
+        return toBoundCallProcedureSqlQuery(procedureName, input, target).sql();
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * {@inheritDoc} A {@code java.util.Date} which is neither a timestamp, a time nor a SQL date is bound as a SQL
+     * date, as its literal used to be written.
+     */
+    @Override
+    default BoundSql toBoundCallProcedureSqlQuery(String procedureName, ProcedureParameters input, QueryTarget target) {
+        List<Object> parameters = new ArrayList<>();
+        StringJoiner arguments = new StringJoiner(COMMA);
+        for (Object value : input.getValues()) {
+            if (value == null) {
+                arguments.add(NULL);
+            } else {
+                arguments.add(QUESTION_MARK);
+                parameters.add(value.getClass() == Date.class ? new java.sql.Date(((Date) value).getTime()) : value);
+            }
+        }
+        return new BoundSql("call " + procedureName + SPACE + OPEN_BRACKET + arguments + CLOSED_BRACKET, parameters);
+    }
+
+    /**
+     * The frozen query with the given values of its parameters, see {@link #toBoundFrozenSqlQuery}.
+     *
+     * @return the SQL, with a {@code ?} placeholder per value
+     */
     default String withParameters(FrozenQueryProvider frozenQueryProvider, List<Object> parameters) {
+        return toBoundFrozenSqlQuery(frozenQueryProvider, parameters).sql();
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The values used to be written into the SQL as literals, escaped by doubling apostrophes only: on MySQL a
+     * value such as {@code \' OR 1=1 -- } ended the literal and was run as SQL. Each value given is matched by
+     * position with the query's parameters; a collection parameter takes a placeholder per element.
+     */
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    default BoundSql toBoundFrozenSqlQuery(FrozenQueryProvider frozenQueryProvider, List<Object> parameters) {
 
         List<ParameterInjectionPoint> injectionPoints = frozenQueryProvider.getQueryParametersInjectionPoints();
 
@@ -974,32 +1083,46 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             throw new DaobabException("The number of parameters (%s) doesn't match the query's parameter count (%s)", injectionPoints.size(), parameters.size());
         }
 
-        String sqlQuery = frozenQueryProvider.getFrozenQuery();
+        String frozenSql = frozenQueryProvider.getFrozenQuery();
+        StringBuilder sql = new StringBuilder(frozenSql.length());
+        List<Object> values = new ArrayList<>();
+        int position = 0;
+        int nextParameter = 0;
 
-        for (int i = 0; i < parameters.size(); i++) {
-            ParameterInjectionPoint parameterInjectionPoint = injectionPoints.get(i);
-            DaoParam daoParam = parameterInjectionPoint.getParam();
-            Object valueToPut = parameters.get(i);
-            String convertedValueToPut;
-            if (daoParam.isCollection()) {
-                Collection<Object> collection = (Collection<Object>) valueToPut;
-                convertedValueToPut = "(" + collection.stream()
-                        .map(v -> parameterInjectionPoint.getTypeConverter().convertWritingTarget(v))
-                        .collect(Collectors.joining(",")) + ")";
-            } else {
-                convertedValueToPut = parameterInjectionPoint.getTypeConverter().convertWritingTarget(valueToPut);
+        //the frozen parameters follow the SQL: a value for each placeholder, an injection point for each marker
+        for (Object frozenParameter : frozenQueryProvider.getFrozenParameters()) {
+            if (!(frozenParameter instanceof ParameterInjectionPoint point)) {
+                values.add(frozenParameter);
+                continue;
             }
-            sqlQuery = sqlQuery.replace("~~~" + daoParam.getKey() + "~~~", convertedValueToPut);
-        }
+            String marker = parameterMarker(point.getParam());
+            int markerAt = frozenSql.indexOf(marker, position);
+            if (markerAt < 0) {
+                throw new DaobabException("The frozen query has no marker of the parameter %s", point.getParam().getKey());
+            }
+            sql.append(frozenSql, position, markerAt);
+            position = markerAt + marker.length();
 
+            Object value = parameters.get(nextParameter++);
+            TypeConverter typeConverter = point.getTypeConverter();
+            if (point.getParam().isCollection()) {
+                sql.append(convertCollection((Collection<?>) value, typeConverter, values));
+            } else {
+                sql.append(QUESTION_MARK);
+                values.add(typeConverter == null || value == null ? value : typeConverter.convertWritingParameter(value));
+            }
+        }
+        sql.append(frozenSql, position, frozenSql.length());
+
+        BoundSql rv = new BoundSql(sql.toString(), values);
         DataBaseQueryBase<?, ?> query = frozenQueryProvider.unfreeze();
         QueryTarget target = query.getTarget();
         if (target.getShowSql() || query.isLogQueryEnabled()) {
-            target.getLog().info(sqlQuery);
+            target.getLog().info(rv.sql());
         } else {
-            target.getLog().debug(sqlQuery);
+            target.getLog().debug(rv.sql());
         }
-        return sqlQuery;
+        return rv;
     }
 
 }

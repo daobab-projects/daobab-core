@@ -44,9 +44,12 @@ public class StandardTypeConverterUtilDate extends TypeConverterUtilDateBased<Da
         return target.getDatabaseDateConverter().toDatabaseDate(to);
     }
 
-    /** Binds the value as a {@link java.sql.Timestamp}, or {@code null}. */
+    /**
+     * Binds the value as a {@link java.sql.Date}, or {@code null} - the same date-only semantics as the reading side
+     * ({@code ResultSet.getDate}) and the inline literal ({@code toDatabaseDate}).
+     */
     @Override
     public Object convertWritingParameter(Date to) {
-        return to == null ? null : new java.sql.Timestamp(to.getTime());
+        return to == null ? null : new java.sql.Date(to.getTime());
     }
 }

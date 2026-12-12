@@ -44,16 +44,27 @@ public class FlatPlateImpl extends HashMap<String, Object> implements FlatPlate 
         plate.toFlatPlate(this);
     }
 
-    /** This flat plate rendered as JSON. */
+    /**
+     * This flat plate rendered as a JSON object. It used to come out as {@code a:"a":1b:"b":2} - no braces, no
+     * commas, and every key written twice (the conversion writes the key itself).
+     */
     @Override
+    @SuppressWarnings("unchecked")
     public String toJson() {
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
         for (Entry<String, Object> entry : entrySet()) {
-            String key = entry.getKey();
-            sb.append(key).append(":");
-            plateJsonConversion.get(key).toJson(sb, entry.getValue());
+            FieldJsonConversion conversion = plateJsonConversion.get(entry.getKey());
+            if (conversion == null) {
+                throw new DaobabException("FlatPlate has no JSON conversion for %s", entry.getKey());
+            }
+            if (!first) {
+                sb.append(",");
+            }
+            first = false;
+            conversion.toJson(sb, entry.getValue());
         }
-        return sb.toString();
+        return sb.append("}").toString();
     }
 
     /** {@inheritDoc} */

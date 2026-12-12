@@ -27,6 +27,13 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
     private final TreeMap<Number, FakePkEntity<Number, E>> valueMap = new TreeMap<>();
     private final Map<String, Index<E, ?>> indexRepository = new HashMap<>();
     private boolean primaryKey = false;
+    /**
+     * Whether {@link #calculateIndexes()} was asked for, and whether the elements changed since the indexes were
+     * built: an index is a snapshot of the elements, so after an add or a remove it pointed at rows which were not
+     * there anymore, or missed the new ones. Stale indexes are rebuilt before the next filtering.
+     */
+    private boolean indexed = false;
+    private boolean indexesStale = false;
 
     protected EntitiesBufferIndexed() {
         this(new ArrayList<>());
@@ -74,10 +81,11 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
         if (useLimit) {
             for (E entity : entities) {
                 if (generalPredicate.test(entity)) {
-                    counter++;
-                    if (counter < offset) {
+                    //zero based: rows [offset, limit) are taken, limit being the end index (offset + row count)
+                    int index = counter++;
+                    if (index < offset) {
                         continue;
-                    } else if (counter >= limit) {
+                    } else if (index >= limit) {
                         break;
                     }
                     rv.add(entity);
@@ -94,12 +102,35 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
         return rv;
     }
 
+    @Override
+    protected void onModification() {
+        indexesStale = true;
+    }
+
+    /**
+     * Rebuilds the indexes when the elements changed since they were built - through this list's methods, or through
+     * an iterator or a sub list view changing the number of the elements.
+     */
+    private void refreshIndexes() {
+        if (!indexed || (!indexesStale && valueMap.size() == entities.size())) {
+            return;
+        }
+        if (entities.isEmpty()) {
+            indexRepository.clear();
+            valueMap.clear();
+            indexesStale = false;
+        } else {
+            calculateIndexes();
+        }
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     public List<E> filter(Query<E, ?, ?> query) {
+        refreshIndexes();
         Where wrapper = query.getWhereWrapper();
 
-        //if indexRepository is empty, don't even use the index logic
-        if (indexRepository.isEmpty()) {
+        //if indexRepository is empty (or there is no condition to use one for), don't even use the index logic
+        if (indexRepository.isEmpty() || wrapper == null) {
             return finalFilter(entities, query, Collections.emptyList());
         }
 
@@ -120,6 +151,12 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
 
         //seems like there is a reason to use indexes....
         ResultEntitiesWithSkipStepsWrapper<E> resultWrapper = filter(wrapper);
+        if (resultWrapper.getSkipSteps().isEmpty()) {
+            //no condition was answered from an index (only the numeric ones may be): the empty result means "not
+            //filtered yet", not "nothing matches". It used to be taken for the latter, so on an indexed buffer a query
+            //without a numeric condition found nothing
+            return finalFilter(entities, query, Collections.emptyList());
+        }
 
         //if there is some result as a set of PK, we have to convert it to whole entities with eventual limit
         return finalFilter(resultWrapper.getEntities(), query, resultWrapper.getSkipSteps());
@@ -159,6 +196,10 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
                 if (OR.equals(relations)) {
                     result.addAll(pks.getEntities());
                 } else if (AND.equals(relations)) {
+                    if (pks.getEntities().isEmpty()) {
+                        //one AND condition matching nothing means the whole AND matches nothing
+                        return new ResultEntitiesWithSkipStepsWrapper<>(new ArrayList<>(), skipSteps);
+                    }
                     if (result.isEmpty()) {
                         result.addAll(pks.getEntities());
                     } else {
@@ -180,6 +221,12 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
             switch (relations) {
                 case AND: {
                     result = index.filter(operator, val);
+                    if (result.isEmpty()) {
+                        //one AND condition matching nothing means the whole AND matches nothing. Going on would let
+                        //the next indexed condition replace the result, and as both are in skipSteps the first
+                        //one would never be checked again
+                        return new ResultEntitiesWithSkipStepsWrapper<>(result, skipSteps);
+                    }
                     break;
                 }
                 case OR: {
@@ -220,6 +267,9 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
         //Populate the pk->entity map the indexes are built from. It was previously left empty, so every index
         //was built over nothing (getValues() returned nothing) and filtering over an index returned no rows.
         valueMap.clear();
+        indexRepository.clear();
+        indexed = true;
+        indexesStale = false;
         long counter = 0;
         for (E e : entities) {
             Number pk = counter++;

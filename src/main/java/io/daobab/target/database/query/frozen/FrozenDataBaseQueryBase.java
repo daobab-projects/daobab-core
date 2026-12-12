@@ -8,6 +8,8 @@ import io.daobab.target.database.query.DataBaseQueryBase;
 import org.slf4j.Logger;
 
 import java.time.temporal.TemporalAmount;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBaseQueryBase<E, ?>, B extends FrozenDataBaseQueryBase<E, Q, ?>> implements FrozenQueryProvider {
@@ -51,18 +53,29 @@ public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBa
 
     private final List<ParameterInjectionPoint> queryParametersInjectionPoints;
 
+    private final List<Object> frozenParameters;
+
     protected FrozenDataBaseQueryBase(Q originalQuery) {
         this.target = originalQuery.getTarget();
-        IdentifierStorage identifierStorage = new IdentifierStorage();
-        //frozen query is kept as a pure SQL text, so the values have to be inlined instead of '?' placeholders
-        identifierStorage.setInlineParameters(true);
+        IdentifierStorage identifierStorage = originalQuery.getIdentifierStorage().copyForGeneration();
+        //the values stay bound parameters, as in any other query: they used to be written into the SQL text
         this.frozenQuery = originalQuery.getTarget().toSqlQuery(originalQuery, identifierStorage);
-        this.queryParametersInjectionPoints = identifierStorage.getQueryParameters();
+        this.frozenParameters = Collections.unmodifiableList(new ArrayList<>(identifierStorage.getBoundParameters()));
+        //taken from the bound parameters rather than from the storage, so the parameters of sub queries count too
+        this.queryParametersInjectionPoints = frozenParameters.stream()
+                .filter(ParameterInjectionPoint.class::isInstance)
+                .map(ParameterInjectionPoint.class::cast)
+                .toList();
         this.originalQuery = originalQuery;
     }
 
     public String getFrozenQuery() {
         return frozenQuery;
+    }
+
+    @Override
+    public List<Object> getFrozenParameters() {
+        return frozenParameters;
     }
 
     protected void validateEmptyParameters() {

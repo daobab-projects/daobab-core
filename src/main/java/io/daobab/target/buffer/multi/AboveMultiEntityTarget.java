@@ -149,7 +149,9 @@ public abstract class AboveMultiEntityTarget extends QueryMultiEntityTarget impl
      * {@link TransactionalTarget} itself - only its subclasses may be - so it cannot inherit that default.
      */
     public <Y, T extends TransactionalTarget> Y handleTransactionalTarget(T target, Propagation propagation, BiFunction<QueryHandler, Boolean, Y> jobToDo) {
-        return target.handleTransactionalTarget(target, propagation, jobToDo);
+        //not target.handleTransactionalTarget(...): in a subclass implementing TransactionalTarget this method
+        //overrides that default, so the call would land back here and recurse forever
+        return TransactionalTarget.resolvePropagation(target, propagation, jobToDo);
     }
 
 

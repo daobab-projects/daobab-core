@@ -1,11 +1,18 @@
 package io.daobab.target.database.converter;
 
+import io.daobab.dict.DictDatabaseType;
+import io.daobab.target.database.MockDataBase;
 import io.daobab.target.database.converter.standard.*;
+import io.daobab.test.dao.table.Actor;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.net.URL;
+import java.sql.ResultSet;
 import java.time.*;
 import java.util.Locale;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -149,5 +156,82 @@ class TestDatabaseTypeConverters {
         assertEquals("'08:30:15-05:00'", c.convertWritingTarget(value));
         assertEquals(value, c.convertWritingParameter(value));
         assertNull(c.convertReadingTarget(null));
+    }
+
+    @Test
+    void uuidLiteralIsQuoted() {
+        StandardTypeConverterUUID c = new StandardTypeConverterUUID();
+        UUID value = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+
+        assertEquals(value, c.convertReadingTarget("550e8400-e29b-41d4-a716-446655440000"));
+        //the inline literal (frozen queries) used to come out unquoted - a SQL syntax error
+        assertEquals("'550e8400-e29b-41d4-a716-446655440000'", c.convertWritingTarget(value));
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", c.convertWritingParameter(value));
+        assertNull(c.convertWritingTarget(null));
+    }
+
+    @Test
+    void uuidIsBoundAsAnObjectOnPostgreSqlOnly() {
+        UUID value = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
+
+        //PostgreSQL refuses to compare its native uuid with a varchar parameter
+        assertEquals(value, new StandardTypeConverterUUID(new MockDataBase(DictDatabaseType.PostgreSQL, "15")).convertWritingParameter(value));
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", new StandardTypeConverterUUID(new MockDataBase(DictDatabaseType.H2, "2")).convertWritingParameter(value));
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", new StandardTypeConverterUUID(new MockDataBase()).convertWritingParameter(value));
+        assertNull(new StandardTypeConverterUUID(new MockDataBase(DictDatabaseType.PostgreSQL, "15")).convertWritingParameter(null));
+    }
+
+    @Test
+    void urlLiteralIsQuoted() throws Exception {
+        StandardTypeConverterURL c = new StandardTypeConverterURL();
+        URL value = URI.create("https://www.daobab.io/it's").toURL();
+
+        assertEquals("'https://www.daobab.io/it''s'", c.convertWritingTarget(value));
+        assertNull(c.convertWritingTarget(null));
+    }
+
+    /** An enum whose {@code toString()} differs from its name. */
+    enum Shade {
+        DARK;
+
+        @Override
+        public String toString() {
+            return "dark shade";
+        }
+    }
+
+    @Test
+    void anEnumIsWrittenByTheNameItIsReadBy() {
+        StandardTypeConverterEnum<Shade> c = new StandardTypeConverterEnum<>(Shade.class);
+
+        assertEquals(Shade.DARK, c.convertReadingTarget("DARK"));
+        //written with toString() it could never be read back by Enum.valueOf
+        assertEquals("DARK", c.convertWritingParameter(Shade.DARK));
+        assertEquals("'DARK'", c.convertWritingTarget(Shade.DARK));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    @Test
+    void aReferencedEntityIsWrittenAsItsKey() {
+        StandardTypeConverterPrimaryKeyEntity c =
+                new StandardTypeConverterPrimaryKeyEntity(null, new StandardTypeConverterInteger(), new Actor());
+        Actor referenced = new Actor().setActorId(7);
+
+        //used to hand the entity itself to the key converter: a ClassCastException, or the entity bound as is
+        assertEquals(7, c.convertWritingParameter(referenced));
+        assertEquals("7", c.convertWritingTarget(referenced));
+        assertNull(c.convertWritingParameter(null));
+    }
+
+    @Test
+    void sqlNullIsReadAsNull() throws Exception {
+        //a result set whose every column is SQL NULL
+        ResultSet nulls = (ResultSet) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{ResultSet.class},
+                (proxy, method, args) -> method.getReturnType() == boolean.class ? Boolean.TRUE : null);
+
+        assertNull(new StandardTypeConverterInstant(null).readAndConvert(nulls, 1));
+        assertNull(new StandardTypeConverterLocalTime(null).readAndConvert(nulls, 1));
+        assertNull(new StandardTypeConverterBigInteger().readAndConvert(nulls, 1));
+        assertNull(new StandardTypeConverterInstant(null).convertWritingTarget(null));
     }
 }

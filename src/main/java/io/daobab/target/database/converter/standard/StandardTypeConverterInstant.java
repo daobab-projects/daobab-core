@@ -31,19 +31,19 @@ public class StandardTypeConverterInstant extends TypeConverterLocalDateTimeBase
      */
     @Override
     public Instant readAndConvert(ResultSet rs, int columnIndex) throws SQLException {
-        return readFromResultSet(rs, columnIndex).toInstant(ZoneOffset.UTC);
+        return convertReadingTarget(readFromResultSet(rs, columnIndex));
     }
 
     /** Interprets the read {@code LocalDateTime} as an {@link Instant} at UTC. */
     @Override
     public Instant convertReadingTarget(LocalDateTime from) {
-        return from.toInstant(ZoneOffset.UTC);
+        return from == null ? null : from.toInstant(ZoneOffset.UTC);
     }
 
     /** Renders the instant (as a UTC {@code LocalDateTime}) using the target's dialect date converter. */
     @Override
     public String convertWritingTarget(Instant to) {
-        return target.getDatabaseDateConverter().toDatabaseLocalDateTime(LocalDateTime.ofInstant(to, ZoneOffset.UTC));
+        return to == null ? null : target.getDatabaseDateConverter().toDatabaseLocalDateTime(LocalDateTime.ofInstant(to, ZoneOffset.UTC));
     }
 
     /** Binds the instant as a UTC {@link LocalDateTime}, or {@code null}. */

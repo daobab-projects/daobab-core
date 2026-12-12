@@ -164,7 +164,7 @@ public class GeneralWhereAndPlate<P extends Plate> implements WherePredicate<P> 
                 return new DateMatchLT(dateValueFromWrapper);
             }
             case LTEQ: {
-                return new DateMatchGTEQ(dateValueFromWrapper);
+                return new DateMatchLTEQ(dateValueFromWrapper);
             }
             default: {
                 throw new UnhandledOperator(operator);

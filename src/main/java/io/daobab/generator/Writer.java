@@ -208,6 +208,10 @@ public class Writer {
 
         String basePackage = JavaPackageResolver.resolve(javaackage, catalog, schema).toString();
         String dtoPackage = basePackage + ".dto";
+        //a DTO named like a type the entity refers to unqualified (a table MAP, LIST, OBJECTS, ...) would shadow it
+        //once imported, so it stays fully qualified in the entity
+        boolean dtoQualified = JavaPackageResolver.isTypeNameUsedByEntities(dtoName);
+        String dtoRef = dtoQualified ? dtoPackage + "." + dtoName : dtoName;
 
         table.setJavaPackage(basePackage + (table.isView() ? ".view" : ".table"));
 
@@ -229,9 +233,9 @@ public class Writer {
 
         replacer.add(GenKeys.COLUMN_IMPORTS, table.getColumnImport(tableNameCamel, endImport))
                 .add(GenKeys.TYPE_IMPORTS, table.getTypeImports(language))
-                .add(GenKeys.DTO_IMPORT, generateDto ? "import " + dtoPackage + "." + dtoName + endImport : "")
-                .add(GenKeys.TABLE_SUPERCLASS, generateDto ? "DtoTable<" + entityName + ", " + dtoName + ">" : "Table<" + entityName + ">")
-                .add(GenKeys.DTO_METHODS, generateDto ? GenerateDto.getConversionMethods(table, entityName, dtoName, language) : "")
+                .add(GenKeys.DTO_IMPORT, generateDto && !dtoQualified ? "import " + dtoPackage + "." + dtoName + endImport : "")
+                .add(GenKeys.TABLE_SUPERCLASS, generateDto ? "DtoTable<" + entityName + ", " + dtoRef + ">" : "Table<" + entityName + ">")
+                .add(GenKeys.DTO_METHODS, generateDto ? GenerateDto.getConversionMethods(table, entityName, dtoRef, language) : "")
                 .add(GenKeys.COLUMN_INTERFACES, table.getColumnInterfaces(replacer, language, compositeKeyName, tableNameCamel, entityName))
                 .add(GenKeys.TABLE_NAME, schemaIntoTable ? (schema + "." + tableName) : tableName)
                 .add(GenKeys.TABLE_CAMEL_NAME, entityName)

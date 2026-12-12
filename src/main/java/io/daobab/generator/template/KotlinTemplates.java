@@ -94,7 +94,7 @@ class KotlinTemplates {
             "\n" +
             "\n\tfun get" + GenKeys.INTERFACE_NAME + "(): F = readParam(\"" + GenKeys.FIELD_NAME + "\")" +
             "\n" +
-            "\n\tfun set" + GenKeys.INTERFACE_NAME + "(value: F): E {" +
+            "\n\tfun set" + GenKeys.INTERFACE_NAME + "(value: F?): E {" +
             "\n\t\treturn storeParam(\"" + GenKeys.FIELD_NAME + "\", value)" +
             "\n\t}" +
             "\n" +
@@ -119,9 +119,9 @@ class KotlinTemplates {
             "\n" +
             "\n}";
     public static final String PK_COL_METHOD_TEMP =
-            "\noverride fun colID() = col" + GenKeys.INTERFACE_NAME + "() as Column< " + GenKeys.TABLE_NAME + ", " + GenKeys.PK_TYPE_IMPORT + ", " + GenKeys.INTERFACE_NAME + "<*, " + GenKeys.PK_TYPE_IMPORT + ">>" +
+            "\noverride fun colID() = col" + GenKeys.PK_COLUMN_METHOD + "() as Column< " + GenKeys.TABLE_NAME + ", " + GenKeys.PK_TYPE_IMPORT + ", " + GenKeys.INTERFACE_NAME + "<*, " + GenKeys.PK_TYPE_IMPORT + ">>" +
                     "\n" +
-                    "\n\toverride fun hashCode() = Objects.hashCode(id)" +
+                    "\n\toverride fun hashCode() = java.util.Objects.hashCode(id)" +
                     "\n" +
                     "\n\toverride fun equals(obj: Any?): Boolean {" +
                     "\n\t\tif (this === obj) return true" +

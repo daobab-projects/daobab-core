@@ -48,13 +48,9 @@
         <tag>HEAD</tag>
     </scm>
 
-    <distributionManagement>
-        <snapshotRepository>
-            <id>sonatype-nexus-snapshots</id>
-            <name>Sonatype Nexus snapshot repository</name>
-            <url>https://oss.sonatype.org/content/repositories/snapshots</url>
-        </snapshotRepository>
-    </distributionManagement>
+    <!-- no distributionManagement: OSSRH (oss.sonatype.org) was shut down on 30 June 2025, and publishing goes through
+         the Central Portal with the central-publishing-maven-plugin of the release profile (mvn -Prelease deploy).
+         It needs a Central Portal user token in settings.xml under the server id 'central'. -->
 
 
     <dependencies>
@@ -171,21 +167,7 @@
             </plugin>
 
 
-            <!-- Sign artifacts -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-gpg-plugin</artifactId>
-                <version>3.2.8</version>
-                <executions>
-                    <execution>
-                        <id>sign-artifacts</id>
-                        <phase>verify</phase>
-                        <goals>
-                            <goal>sign</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
+            <!-- artifacts are signed in the release profile only: signing here made every 'mvn install' need GPG -->
 
         </plugins>
     </build>
@@ -327,7 +309,6 @@
                             <additionalOptions>
                                 <additionalOption>-Xdoclint:none</additionalOption>
                             </additionalOptions>
-                            <javadocExecutable>${java.home}/javadoc</javadocExecutable>
                         </configuration>
                         <executions>
                             <execution>
@@ -352,6 +333,16 @@
                                 </goals>
                             </execution>
                         </executions>
+                    </plugin>
+                    <!-- publishing to Maven Central through the Central Portal, which replaced OSSRH -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.8.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                        </configuration>
                     </plugin>
                 </plugins>
             </build>

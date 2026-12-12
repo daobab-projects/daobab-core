@@ -73,8 +73,7 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        Plates rv = new PlateBuffer(filter(query));
-        rv.orderAndLimit(query);
+        Plates rv = new PlateBuffer(filter(query)).orderAndLimit(query);
         if (rv.isEmpty()) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
@@ -94,8 +93,7 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
             rrv.add(i, plateList.get(i).getEntity(query.getEntityClass()));
         }
 
-        EntityList<E> rv = new EntityList<>(rrv, query.getEntityClass());
-        rv.orderAndLimit(query);
+        Entities<E> rv = new EntityList<>(rrv, query.getEntityClass()).orderAndLimit(query);
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, rv.size());
         return rv;
     }
@@ -169,14 +167,18 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
 
     public Plates orderAndLimit(Query<?, ?, ?> query) {
         if (query == null) return this;
-        if (size() > 1 && query.getOrderBy() != null) {
-            PlateBuffer copy = new PlateBuffer(this);
-            OrderComparatorPlate comparator = new OrderComparatorPlate(query.getOrderBy().toOrderFieldList());
-            copy.sort(comparator);
-            return copy.limit(query);
-        } else {
+        if (query.getOrderBy() == null) {
+            //without an order the limit was already applied while filtering (PlateBufferIndexed.finalFilter),
+            //so applying it again here would skip the offset a second time
+            return this;
+        }
+        if (size() <= 1) {
             return limit(query);
         }
+        PlateBuffer copy = new PlateBuffer(this);
+        OrderComparatorPlate comparator = new OrderComparatorPlate(query.getOrderBy().toOrderFieldList());
+        copy.sort(comparator);
+        return copy.limit(query);
     }
 
     @Override
@@ -184,10 +186,11 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         if (query == null) return this;
         if (query.getLimit() != null) {
             Limit limit = query.getLimit();
-            if (limit.getOffset() + limit.getLimit() < size()) {
-                return new PlateBuffer(subList(limit.getOffset(), limit.getOffset() + limit.getLimit()));
-            } else if (limit.getOffset() > 0) {
-                return new PlateBuffer(subList(limit.getOffset(), size()));
+            //a limit of 0 means "no limit" (only an offset), the same as in the filtering
+            int from = Math.min(limit.getOffset(), size());
+            int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), size()) : size();
+            if (from > 0 || to < size()) {
+                return new PlateBuffer(subList(from, to));
             }
         }
         return this;
@@ -197,10 +200,11 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         if (query == null) return this;
         if (query.getLimit() != null) {
             Limit limit = query.getLimit();
-            if (limit.getOffset() + limit.getLimit() < size()) {
-                return new PlateBuffer(subList(limit.getOffset(), limit.getOffset() + limit.getLimit()));
-            } else if (limit.getOffset() > 0) {
-                return new PlateBuffer(subList(limit.getOffset(), size()));
+            //a limit of 0 means "no limit" (only an offset), the same as in the filtering
+            int from = Math.min(limit.getOffset(), size());
+            int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), size()) : size();
+            if (from > 0 || to < size()) {
+                return new PlateBuffer(subList(from, to));
             }
         }
         return this;

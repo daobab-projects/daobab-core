@@ -11,6 +11,7 @@ import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.database.converter.DatabaseConverterManager;
 import io.daobab.target.database.converter.dateformat.DatabaseDateConverter;
 import io.daobab.target.database.query.*;
+import io.daobab.target.database.query.frozen.FrozenDataBaseQueryBase;
 import io.daobab.target.database.query.frozen.NativeDataBaseQueryEntity;
 import io.daobab.target.database.query.frozen.NativeDataBaseQueryField;
 import io.daobab.target.database.query.frozen.NativeDataBaseQueryPlate;
@@ -20,6 +21,8 @@ import io.daobab.target.database.transaction.OpenedTransactionDataBaseTarget;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
@@ -265,18 +268,44 @@ public interface QueryTarget extends Target, QueryDataBaseHandler, FrozenQueryBu
     }
 
     //  NATIVE
+    // The cache key carries the result kind and the selected columns besides the SQL: the same SQL read into a
+    // different column (or into an entity) is a different query. The buffer belongs to the target the query is bound
+    // to - an open transaction has a buffer of its own, so a query bound to it never outlives it in the shared one.
     @SuppressWarnings("unchecked")
     default <E extends Entity, F> NativeDataBaseQueryField<E, F> nativeSelect(String nativeQuery, Column<E, F, ?> col) {
-        return (NativeDataBaseQueryField<E, F>) getFrozenQueryBuffer().getBuffer().computeIfAbsent(nativeQuery, query -> new NativeDataBaseQueryField<>(query, this, col));
+        return (NativeDataBaseQueryField<E, F>) cachedNativeQuery("field|" + nativeColumnKey(col) + "|" + nativeQuery,
+                () -> new NativeDataBaseQueryField<>(nativeQuery, this, col));
     }
 
     @SuppressWarnings("unchecked")
     default <E extends Entity> NativeDataBaseQueryEntity<E> nativeSelect(String nativeQuery, E entity) {
-        return (NativeDataBaseQueryEntity<E>) getFrozenQueryBuffer().getBuffer().computeIfAbsent(nativeQuery, query -> new NativeDataBaseQueryEntity<>(query, this, entity));
+        return (NativeDataBaseQueryEntity<E>) cachedNativeQuery("entity|" + entity.entityClass().getName() + "|" + nativeQuery,
+                () -> new NativeDataBaseQueryEntity<>(nativeQuery, this, entity));
     }
 
     default NativeDataBaseQueryPlate nativeSelect(String nativeQuery, Column<?, ?, ?>... col) {
-        return (NativeDataBaseQueryPlate) getFrozenQueryBuffer().getBuffer().computeIfAbsent(nativeQuery, query -> new NativeDataBaseQueryPlate(query, this, col));
+        StringBuilder key = new StringBuilder("plate|");
+        for (Column<?, ?, ?> c : col) {
+            key.append(nativeColumnKey(c)).append(',');
+        }
+        return (NativeDataBaseQueryPlate) cachedNativeQuery(key.append('|').append(nativeQuery).toString(),
+                () -> new NativeDataBaseQueryPlate(nativeQuery, this, col));
+    }
+
+    private static String nativeColumnKey(Column<?, ?, ?> col) {
+        return col.entityClass().getName() + "." + col.getFieldName();
+    }
+
+    private FrozenDataBaseQueryBase<?, ?, ?> cachedNativeQuery(String key, Supplier<? extends FrozenDataBaseQueryBase<?, ?, ?>> creator) {
+        Map<String, FrozenDataBaseQueryBase<?, ?, ?>> buffer = getFrozenQueryBuffer().getBuffer();
+        FrozenDataBaseQueryBase<?, ?, ?> cached = buffer.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        // not computeIfAbsent: creating the query freezes it, which must not run inside the map's own update
+        FrozenDataBaseQueryBase<?, ?, ?> created = creator.get();
+        FrozenDataBaseQueryBase<?, ?, ?> raced = buffer.putIfAbsent(key, created);
+        return raced != null ? raced : created;
     }
 
     default <E extends Entity, F> NativeDataBaseQueryField<E, F> nativeSelectNoCache(String nativeQuery, Column<E, F, ?> col) {

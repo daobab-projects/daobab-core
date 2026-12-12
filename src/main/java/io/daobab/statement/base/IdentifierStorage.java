@@ -29,8 +29,25 @@ public final class IdentifierStorage {
     private final Map<String, Column> identifiedColumnByAsKey = new HashMap<>();
 
     private List<Object> boundParameters = new ArrayList<>();
-    private boolean parametersShared = false;
-    private boolean inlineParameters = false;
+
+    private boolean columnsWithoutAlias;
+
+    /**
+     * A copy to generate one SQL statement with: the identifiers registered so far are copied, and the bound
+     * parameters start empty. A query's own storage is never written to by its generation, so the query may be
+     * generated from several threads at once, or as a sub query of another query, without one generation's
+     * parameters leaking into another's.
+     */
+    public IdentifierStorage copyForGeneration() {
+        IdentifierStorage copy = new IdentifierStorage();
+        copy.count.set(count.get());
+        copy.queryIdentifiers.putAll(queryIdentifiers);
+        copy.joinIdentifiers.putAll(joinIdentifiers);
+        copy.queryEntities.addAll(queryEntities);
+        copy.queryParameters.addAll(queryParameters);
+        copy.identifiedColumnByAsKey.putAll(identifiedColumnByAsKey);
+        return copy;
+    }
 
     public void registerIdentifiers(String... entities) {
         if (entities == null) throw new MandatoryEntity();
@@ -50,10 +67,18 @@ public final class IdentifierStorage {
         queryParameters.add(new ParameterInjectionPoint(param,typeConverter));
     }
 
+    /**
+     * Renders every column of this storage without its table alias: for a statement naming a single table, in a
+     * dialect refusing an alias there (a MySQL single table delete). Meant for a {@link #copyForGeneration() copy}.
+     */
+    public void renderColumnsWithoutAlias() {
+        columnsWithoutAlias = true;
+    }
+
     public StringBuilder getIdentifierForColumn(QueryTarget target, Column<?, ?, ?> field) {
         StringBuilder sb = new StringBuilder();
         if (field == null) return sb;
-        if (field instanceof ColumnHaving) {
+        if (field instanceof ColumnHaving || columnsWithoutAlias) {
             sb.append(field.getColumnName());
         } else {
             sb.append(getIdentifierFor(target.getEntityName(field.entityClass())))
@@ -117,41 +142,21 @@ public final class IdentifierStorage {
         boundParameters.add(value);
     }
 
+    /**
+     * The values collected for the {@code ?} placeholders so far, in placeholder order. The live list: values
+     * added to it are bound as well.
+     */
     public List<Object> getBoundParameters() {
         return boundParameters;
     }
 
     /**
-     * Clears the bound parameters before a top level query generation.
-     * Does nothing if this storage shares the parameter list of an outer query,
-     * so that an inner query generation never wipes already collected parameters.
-     */
-    public void clearBoundParameters() {
-        if (!parametersShared) {
-            boundParameters.clear();
-        }
-    }
-
-    public boolean isInlineParameters() {
-        return inlineParameters;
-    }
-
-    /**
-     * When enabled, values are rendered as SQL literals instead of '?' placeholders.
-     * Used for frozen queries which keep the whole SQL as text.
-     */
-    public void setInlineParameters(boolean inlineParameters) {
-        this.inlineParameters = inlineParameters;
-    }
-
-    /**
      * Makes the given sub query storage collect bound parameters into this storage list,
      * keeping the parameter order consistent with the placeholders order in the final SQL.
+     * Meant for a storage created for that one generation (see {@link #copyForGeneration()}).
      */
     public void shareParametersWith(IdentifierStorage subQueryStorage) {
         subQueryStorage.boundParameters = this.boundParameters;
-        subQueryStorage.parametersShared = true;
-        subQueryStorage.inlineParameters = this.inlineParameters;
     }
 
     public void addColumnIdentifiedAsKey(String identifier, Column column) {

@@ -1,6 +1,7 @@
 package io.daobab.generator;
 
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -46,7 +47,8 @@ public class TableDescriptionGenerator {
         int maxSizeDescription = getMaxSizeFor(DESCRIPTION, table);
         int maxSizeNullable = getMaxSizeFor(NULLABLE, table);
 
-        List<GenerateColumn> tableColumns = table.getColumnList();
+        //a sorted copy: the table's own list keeps the database order the entity and its DTO record are built in
+        List<GenerateColumn> tableColumns = new ArrayList<>(table.getColumnList());
 
 
         sb.append("\r     * <u>")

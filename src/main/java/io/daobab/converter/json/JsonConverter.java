@@ -44,12 +44,15 @@ public abstract class JsonConverter<F> implements JsonType<F> {
 
     /**
      * Appends the year zero-padded to at least four digits, so ISO parsers accept it (e.g. year 753 -&gt; 0753).
-     * Negative years are emitted with the sign and the digits padded to four.
+     * Negative years are emitted with the sign and the digits padded to four. Years above 9999 get the
+     * {@code +} sign ISO-8601 requires for them (e.g. {@code +10000}), otherwise {@code LocalDate.parse} rejects them.
      */
     protected void appendPaddedYear(StringBuilder sb, int year) {
         if (year < 0) {
             sb.append('-');
             year = -year;
+        } else if (year > 9999) {
+            sb.append('+');
         }
         if (year < 10) {
             sb.append("000");

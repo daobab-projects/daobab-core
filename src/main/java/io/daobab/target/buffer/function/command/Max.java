@@ -6,10 +6,13 @@ import io.daobab.target.buffer.single.Plates;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * The {@code MAX} aggregate: the greatest value of the numeric column across the buffer, per Java numeric type.
+ * As in SQL, a {@code null} is skipped, and a buffer without any value gives {@code null}.
+ * <p>
+ * It used to start from 0, so a column of negative values gave 0 and an empty buffer 0 as well. It also inherited
+ * {@link Sum}'s functions over a list of fields, so applied to one it returned the sum.
  *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
@@ -25,72 +28,89 @@ public class Max extends Sum {
         map.put(BigInteger.class, this::maxBigInteger);
         map.put(Short.class, this::maxShort);
         map.put(Byte.class, this::maxByte);
-    }
 
-    private Long maxLong(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Long) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(0L, Long::max);
-    }
-
-    private Integer maxInt(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Integer) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(0, Integer::max);
-    }
-
-    private Short maxShort(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Short) p.getValue(finalColumn)).filter(Objects::nonNull).reduce((short) 0, (a, b) -> (a > b) ? a : b);
-    }
-
-    private Byte maxByte(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Byte) p.getValue(finalColumn)).filter(Objects::nonNull).reduce((byte) 0, (a, b) -> (a > b) ? a : b);
-    }
-
-    private Float maxFloat(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Float) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(0f, Float::max);
+        mapField.put(Double.class, this::maxDoubleField);
+        mapField.put(Float.class, this::maxFloatField);
+        mapField.put(Long.class, this::maxLongField);
+        mapField.put(Integer.class, this::maxIntField);
+        mapField.put(BigDecimal.class, this::maxBigDecimalField);
+        mapField.put(BigInteger.class, this::maxBigIntegerField);
+        mapField.put(Short.class, this::maxShortField);
+        mapField.put(Byte.class, this::maxByteField);
     }
 
     private Double maxDouble(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (Double) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(0d, Double::max);
+        return maxDoubleField(values(plates, finalColumn));
+    }
+
+    private Float maxFloat(Plates plates, Column<?, ?, ?> finalColumn) {
+        return maxFloatField(values(plates, finalColumn));
+    }
+
+    private Long maxLong(Plates plates, Column<?, ?, ?> finalColumn) {
+        return maxLongField(values(plates, finalColumn));
+    }
+
+    private Integer maxInt(Plates plates, Column<?, ?, ?> finalColumn) {
+        return maxIntField(values(plates, finalColumn));
     }
 
     private BigDecimal maxBigDecimal(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (BigDecimal) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(new BigDecimal(0), BigDecimal::max);
+        return maxBigDecimalField(values(plates, finalColumn));
     }
 
     private BigInteger maxBigInteger(Plates plates, Column<?, ?, ?> finalColumn) {
-        return plates.stream().map(p -> (BigInteger) p.getValue(finalColumn)).filter(Objects::nonNull).reduce(BigInteger.valueOf(0), BigInteger::max);
+        return maxBigIntegerField(values(plates, finalColumn));
     }
 
-
-    protected Long maxLongField(List<Long> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(0L, Long::max);
+    private Short maxShort(Plates plates, Column<?, ?, ?> finalColumn) {
+        return maxShortField(values(plates, finalColumn));
     }
 
-    protected Integer maxIntField(List<Integer> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(0, Integer::max);
-    }
-
-    protected Short maxShortField(List<Short> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce((short) 0, (a, b) -> (short) (a + b));
-    }
-
-    protected Byte maxByteField(List<Byte> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce((byte) 0, (a, b) -> (byte) (a + b));
-    }
-
-    protected Float maxFloatField(List<Float> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(0f, Float::max);
+    private Byte maxByte(Plates plates, Column<?, ?, ?> finalColumn) {
+        return maxByteField(values(plates, finalColumn));
     }
 
     protected Double maxDoubleField(List<Double> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(0d, Double::max);
+        return greatest(plates);
+    }
+
+    protected Float maxFloatField(List<Float> plates) {
+        return greatest(plates);
+    }
+
+    protected Long maxLongField(List<Long> plates) {
+        return greatest(plates);
+    }
+
+    protected Integer maxIntField(List<Integer> plates) {
+        return greatest(plates);
     }
 
     protected BigDecimal maxBigDecimalField(List<BigDecimal> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(new BigDecimal(0), BigDecimal::max);
+        return greatest(plates);
     }
 
     protected BigInteger maxBigIntegerField(List<BigInteger> plates) {
-        return plates.stream().filter(Objects::nonNull).reduce(BigInteger.valueOf(0), BigInteger::max);
+        return greatest(plates);
     }
 
+    protected Short maxShortField(List<Short> plates) {
+        return greatest(plates);
+    }
 
+    protected Byte maxByteField(List<Byte> plates) {
+        return greatest(plates);
+    }
+
+    /** The greatest of the non-null values, or {@code null} when there is none. */
+    private static <T extends Comparable<T>> T greatest(List<T> values) {
+        T rv = null;
+        for (T value : values) {
+            if (value != null && (rv == null || value.compareTo(rv) > 0)) {
+                rv = value;
+            }
+        }
+        return rv;
+    }
 }

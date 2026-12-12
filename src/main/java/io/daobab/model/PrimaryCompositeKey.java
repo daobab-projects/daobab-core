@@ -82,10 +82,39 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
         return new DataBaseQueryDelete<>(target, (E) this).where(getCompositeKeyWhere(this)).execute(propagation) == 1;
     }
 
+    /**
+     * The WHERE of an update of this row: its composite key and, for an optimistic concurrency entity, also the
+     * version it was loaded with: an update made after another writer changed the row finds no row instead of
+     * overwriting the change.
+     */
+    private Where updateWhere() {
+        Where keyWhere = getCompositeKeyWhere(this);
+        if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
+            Column occColumn = occ.getOCCColumn();
+            Object loadedVersion = occColumn.getValue((RelatedTo) this);
+            WhereAnd where = new WhereAnd(keyWhere);
+            //a row without a version yet, which handleOCC gives the first one, is matched by IS NULL
+            return loadedVersion == null ? where.isNull(occColumn) : where.equal(occColumn, loadedVersion);
+        }
+        return keyWhere;
+    }
+
+    /**
+     * Fails an optimistic concurrency update which changed no row: the row no longer carried the version the entity
+     * was loaded with (or was gone), so a concurrent change came first.
+     */
+    private void verifyOccUpdate(Integer updatedRows) {
+        if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey && updatedRows != null && updatedRows == 0) {
+            throw new DaobabException("Optimistic Concurrency Error: the row was changed or deleted in the meantime");
+        }
+    }
+
     /** Updates the given columns of the row with this composite key (adding the OCC column when applicable). */
     default E update(QueryTarget target, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
             boolean occColumnUpdated = false;
             for (Column<E, ?, ?> c : columnsToUpdate) {
@@ -103,14 +132,16 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
 
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate)).where(getCompositeKeyWhere(this)).execute();
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate)).where(updateWhere()).execute());
+        return self;
     }
 
     /** Updates the given columns of the row with this composite key, with the given transaction propagation. */
     default E update(QueryTarget target, Propagation propagation, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
             boolean occColumnUpdated = false;
             for (Column<E, ?, ?> c : columnsToUpdate) {
@@ -123,42 +154,48 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
             if (!occColumnUpdated) {
                 Column<E, ?, ?>[] newArray = new Column[columnsToUpdate.length + 1];
                 System.arraycopy(columnsToUpdate, 0, newArray, 0, columnsToUpdate.length);
-                newArray[columnsToUpdate.length + 1] = occ.getOCCColumn();
+                newArray[columnsToUpdate.length] = occ.getOCCColumn();
                 columnsToUpdate = newArray;
 
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate)).where(getCompositeKeyWhere(this)).execute(propagation);
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate)).where(updateWhere()).execute(propagation));
+        return self;
     }
 
     /** Updates all the columns of the row with this composite key. */
     default E update(QueryTarget target) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
         }
-        target.update(SetFields.setInfoColumns((RelatedTo) this, columns().toArray(new TableColumn[0])))
-                .where(getCompositeKeyWhere(this))
-                .execute();
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setInfoColumns((RelatedTo) self, columns().toArray(new TableColumn[0])))
+                .where(updateWhere())
+                .execute());
+        return self;
     }
 
     /** Updates all the columns of the row with this composite key, within (or without) a transaction. */
     default E update(OpenedTransactionDataBaseTarget target, boolean transaction) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
         }
-        target.update(SetFields.setValuesArray((E) this, columns().toArray(new Column[0])))
-                .where(getCompositeKeyWhere(this))
-                .execute(transaction);
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columns().stream().map(TableColumn::getColumn).toArray(Column[]::new)))
+                .where(updateWhere())
+                .execute(transaction));
+        return self;
     }
 
 
     /** Updates the given columns of the row with this composite key, within (or without) a transaction. */
     default E update(QueryTarget target, boolean transaction, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryCompositeKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
             boolean occColumnUpdated = false;
             for (Column<E, ?, ?> c : columnsToUpdate) {
@@ -171,19 +208,19 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
             if (!occColumnUpdated) {
                 Column<E, ?, ?>[] newArray = new Column[columnsToUpdate.length + 1];
                 System.arraycopy(columnsToUpdate, 0, newArray, 0, columnsToUpdate.length);
-                newArray[columnsToUpdate.length + 1] = occ.getOCCColumn();
+                newArray[columnsToUpdate.length] = occ.getOCCColumn();
                 columnsToUpdate = newArray;
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate))
-                .where(getCompositeKeyWhere(this))
-                .execute(transaction);
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate))
+                .where(updateWhere())
+                .execute(transaction));
+        return self;
     }
 
     /** Loads the entity with the given composite id. */
     default E findById(QueryTarget target, K id) {
-        return target.select((E) this).where(getCompositeKeyWhere(this)).findOne();
+        return target.select((E) this).where(getCompositeKeyWhere(id)).findOne();
     }
 
     /** Loads the entity whose column {@code column} holds {@code value}. */
@@ -193,7 +230,7 @@ public interface PrimaryCompositeKey<E extends Entity, K extends Composite> exte
 
     /** The SQL {@code UPDATE} statement (all columns) for this entity, terminated with {@code ;} - not executed. */
     default String getSqlUpdate(DataBaseTarget target) {
-        return target.update(SetFields.setValuesArray((E) this, (Column<E, ?, ?>) target.getColumnsForTable(this))).where(getCompositeKeyWhere(this)) + ";";
+        return target.update(SetFields.setValuesArray((E) this, target.getColumnsForTable(this).stream().map(TableColumn::getColumn).toArray(Column[]::new))).where(getCompositeKeyWhere(this)).getSQLQuery(target) + ";";
     }
 
     /** The SQL {@code UPDATE} statement (given columns) for this entity, terminated with {@code ;} - not executed. */

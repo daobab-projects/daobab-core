@@ -76,8 +76,9 @@ entity + column interfaces + DTO **at compile time**. Registered via
   `writeSources()` (`ensureColumnInterface` → `writeDto` → `writeEntity`).
 - `ensureColumnInterface()` mirrors the generator's disambiguation: on a type clash it appends
   `typeSuffix` (`Integer`→`TypeInteger`, `byte[]`→`TypeByteArray`) instead of failing. Difference vs the
-  generator: the **first** occurrence keeps the plain name; only later ones get the suffix (processing order
-  decides which — non-deterministic across builds but internally consistent per compilation).
+  generator: the **first** occurrence keeps the plain name; only later ones get the suffix. `process()` walks the
+  definitions sorted by their fully qualified name (`sortedByName`), so which one keeps the plain name is stable
+  across builds (`RoundEnvironment` itself hands elements over in an unspecified order).
 - `columnDoc()` renders the same HTML Javadoc table above `col<Name>()`, listing every table using the
   column (Table / Java Type / Size / Not-null). It's keyed by base name so shared interfaces list all tables.
   Caveat: usage is collected per compilation round.
@@ -144,9 +145,16 @@ and the DTO can be read straight through `DataBaseTargetLogic.readRecord`/`readR
 Lombok** — Daobab must not force the dependency). For backward compatibility the record still carries `getXxx()`
 getters and a static `builder()` (the entity's `fromDto` uses the getters, `toDto` uses the builder), and keeps
 equality on the **single** primary key (a composite key or none uses the record's default all-component equality,
-so no `equals`/`hashCode` override is emitted). Kotlin path emits a `data class` DTO (its primary constructor is
-the all-args ctor); TypeScript path unchanged. Reference pattern: `ModelItemEntity`/`ModelItem` in the sibling
-project `E:\IdeaProjects\item-collector`.
+so no `equals`/`hashCode` override is emitted — unless a component is an array, which the default would compare
+by reference: then an all-components `equals`/`hashCode` using `java.util.Arrays` is emitted). Kotlin path emits
+a `data class` DTO (its primary constructor is the all-args ctor) whose properties are **all nullable with a
+`null` default** — `toDto()` runs on half-filled entities (before an insert assigns the key), so a non-null
+parameter threw an NPE; the Kotlin column setter takes `F?` for the same reason. TypeScript path unchanged.
+Reference pattern: `ModelItemEntity`/`ModelItem` in the sibling project `E:\IdeaProjects\item-collector`.
+
+- A DTO named like a type the entity uses (`Map`, `List`, `Objects`, `Column`, … —
+  `JavaPackageResolver.isTypeNameUsedByEntities`) is referenced **fully qualified** in the entity instead of
+  imported, in both paths; the DTO/PK templates themselves always qualify `java.util.Objects`.
 
 - Generator side: `GenerateDto` fills `JavaTemplates.DTO_CLASS_TEMP` (now a `record` shape) — note the template
   is a compile-time constant inlined into `TemplateProvider`, so after editing it **`mvn clean`** is needed
@@ -161,9 +169,21 @@ processor, an extra **`XxxKey` interface** next to the entity: it extends every 
 columns in `default CompositeColumns<XxxKey<E>> compositeXxxKey()`. The entity then implements
 `XxxKey<Entity>` (first in the list) and `PrimaryCompositeKey<Entity, XxxKey<Entity>>` instead of
 `PrimaryKey`, overriding `colCompositeId()` to return that group. Key naming: base name + `Key`, numeric
-counter on a clash (`Writer.createCompositeKeyName` / processor `compositeKeyName()`). The DTO of a
-composite-key table bases equality on **all fields** (no single id). `GenerateDefinition` marks every key
+counter on a clash (`Writer.createCompositeKeyName` / processor `compositeKeyName()`). The entity's own
+`equals`/`hashCode` compare the **key columns** (`GenerateTable.getCompositeKeyEquality`, matching the processor).
+The DTO of a composite-key table bases equality on **all fields** (no single id). `GenerateDefinition` marks every key
 column with `primaryKey = true`, so the definitions-only mode round-trips through the processor.
+
+### Reserved column names (both paths)
+
+`JavaPackageResolver.isForbiddenColumnName` is the one rule both paths apply to a column's field name
+(case-insensitive); a hit gets the `Column` suffix (`id` → `IdColumn`), in `ColumnAnalysator.fixColumnName` and in
+the processor's `prepare()`. It covers Java keywords, Daobab keywords (`id` would clash with `PrimaryKey.getId()`,
+`entity`, …), Windows-reserved file names (`con`, `nul`, …), the `Object` methods a record component cannot be
+named after (`hashCode`, `notify`, … — JLS 8.10.1), `builder` (the DTO's builder) and the names whose column
+interface would shadow a type the generated sources import (`column`, `table`, `map`, `list`, `objects`, `arrays`).
+Its counterpart for DTO names is `isTypeNameUsedByEntities` (see the DTO section). When the generated sources start
+importing another type, add its name to both lists.
 
 ## Build & test
 
@@ -202,4 +222,8 @@ Uses the sakila test entities (`io.daobab.test.dao`) and `MockDataBase`. `exec` 
   `@author Klaudiusz Wojtkowiak, (C) Elephant Software`.
 - **When you change entity generation, change it in both the generator and the processor** and keep the
   emitted output consistent; add/adjust tests in both `TestDaobabEntityProcessor` and the generator tests.
+- Keep the generated output **deterministic**: never emit in the iteration order of a hash set/map (a `Class` hashes
+  by identity, so the order changes from run to run) — `GenerateTable.getColumnTypes()` sorts the type imports by
+  class name, and anything that needs another order (the `tabXxx` Javadoc table) sorts a copy, never the table's
+  column list, which keeps the database order the entity and the DTO record follow.
 - Windows dev machine; shell is PowerShell (Bash tool also available).

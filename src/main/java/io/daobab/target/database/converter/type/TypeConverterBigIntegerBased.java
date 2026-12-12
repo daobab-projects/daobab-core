@@ -15,10 +15,11 @@ import java.sql.SQLException;
 public abstract class TypeConverterBigIntegerBased<T> implements DatabaseTypeConverter<BigInteger, T> {
 
     /**
-     * Reads the column as a {@code BigDecimal} and narrows it to a {@code BigInteger} (fractional part dropped).
+     * Reads the column as a {@code BigDecimal} and narrows it to a {@code BigInteger} (fractional part dropped), or {@code null} when the column is SQL NULL.
      */
     public BigInteger readFromResultSet(ResultSet rs, int columnIndex) throws SQLException {
-        return rs.getBigDecimal(columnIndex).toBigInteger();
+        java.math.BigDecimal value = rs.getBigDecimal(columnIndex);
+        return value == null ? null : value.toBigInteger();
     }
 
 }

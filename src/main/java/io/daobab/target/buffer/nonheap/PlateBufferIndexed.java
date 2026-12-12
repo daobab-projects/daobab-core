@@ -71,10 +71,11 @@ public abstract class PlateBufferIndexed {
         if (useLimit) {
             for (Plate entity : entities) {
                 if (generalPredicate.test(entity)) {
-                    counter++;
-                    if (counter < offset) {
+                    //zero based: rows [offset, limit) are taken, limit being the end index (offset + row count)
+                    int index = counter++;
+                    if (index < offset) {
                         continue;
-                    } else if (counter >= limit) {
+                    } else if (index >= limit) {
                         break;
                     }
                     rv.add(entity);

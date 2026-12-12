@@ -3,7 +3,6 @@ package io.daobab.target.database.converter.type;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 
@@ -25,8 +24,7 @@ public abstract class TypeConverterZonedDateTimeBased<T> implements DatabaseType
         java.sql.Timestamp timestamp = rs.getTimestamp(columnIndex);
         if (timestamp == null) return null;
 
-        return ZonedDateTime.ofInstant(
-                Instant.ofEpochMilli(timestamp.getTime()), ZoneOffset.UTC);
+        return ZonedDateTime.ofInstant(timestamp.toInstant(), ZoneOffset.UTC);
     }
 
 }

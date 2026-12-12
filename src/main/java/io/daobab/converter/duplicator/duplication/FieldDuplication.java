@@ -27,7 +27,9 @@ public class FieldDuplication<F> {
     }
 
     public F duplicate(F value) {
-            return duplicator.duplicate(value);
+        //a null is not handed to the duplicators: the mutable-type ones (dates, timestamps) dereferenced it, so an
+        //entity with an empty date could not be cloned
+        return value == null ? null : duplicator.duplicate(value);
     }
 
     public List<F> duplicateList(List<F> values) {

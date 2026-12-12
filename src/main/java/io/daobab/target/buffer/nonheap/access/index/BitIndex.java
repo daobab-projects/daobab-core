@@ -412,14 +412,21 @@ public abstract class BitIndex<K, B extends BitField<K>, I extends BitIndex<K, B
         }
     }
 
+    /**
+     * Not supported: a bit index is written once into its own off-heap buffer. It used to do nothing, silently, so the
+     * index went on returning the rows it was built with; the non-heap buffers rebuild their indexes after a change.
+     */
     @Override
     public void addValue(K value, int pointer) {
-
+        throw new UnsupportedOperationException("A bit index is immutable: the buffer rebuilds it after a change");
     }
 
+    /**
+     * Not supported, see {@link #addValue(Object, int)}.
+     */
     @Override
     public boolean removeValue(K value, int pointer) {
-        return false;
+        throw new UnsupportedOperationException("A bit index is immutable: the buffer rebuilds it after a change");
     }
 
     public Integer[] allValues() {

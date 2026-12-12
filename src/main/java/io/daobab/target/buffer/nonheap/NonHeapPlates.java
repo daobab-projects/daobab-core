@@ -102,27 +102,13 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     public void remove(int position) {
-        Plate entityToRemove = get(position);
         int entityLocation = locations.get(position);
         locations.remove(position);
         //free the physical slot (not the logical position) so a later add can reuse it
         removed.add(entityLocation);
         additionalParameters.remove(entityLocation);
-
-        if (entityToRemove == null) {
-            return;
-        }
-
-        for (TableColumn tableColumn : getColumnsForTable(entityToRemove)) {
-            Column column = tableColumn.getColumn();
-            int pointer = columnsOrder.get(column.getColumnName());
-
-            BitBufferIndexBase index = indexRepository[pointer];
-            if (index != null) {
-                //keyed by the physical slot, consistent with add()'s index.addValue(value, entityLocation)
-                index.removeValue(column.getValueOf((RelatedTo) entityToRemove), entityLocation);
-            }
-        }
+        //the positions after the removed row moved down by one: the indexes are rebuilt before the next filtering
+        markIndexesStale();
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -149,11 +135,9 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
 
             pages.get(page).position(0);
             bitFields[pointer].writeValue(pages.get(page), posCol, value);
-            BitBufferIndexBase index = indexRepository[pointer];
-            if (index != null) {
-                index.addValue(value, entityLocation);
-            }
         }
+        //the indexes do not know the new row: they are rebuilt before the next filtering
+        markIndexesStale();
 
         mergeIfNecessary();
 

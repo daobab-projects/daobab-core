@@ -28,10 +28,10 @@ public class StandardTypeConverterURL extends TypeConverterUrlBased<URL> {
         return from;
     }
 
-    /** Renders the {@link URL} as its string form, or {@code null}. */
+    /** Renders the {@link URL} as a quoted SQL literal of its string form, or {@code null}. */
     @Override
     public String convertWritingTarget(URL to) {
-        return to == null ? null : String.valueOf(to);
+        return to == null ? null : StandardTypeConverterString.valueStringToSQL(to.toString());
     }
 
     /** Binds the {@link URL} as its string form, or {@code null}. */

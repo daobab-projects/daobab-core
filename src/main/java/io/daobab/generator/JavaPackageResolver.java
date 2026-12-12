@@ -32,7 +32,51 @@ public class JavaPackageResolver {
 
     );
 
+    //all lowercase - the names a column field cannot take on top of forbiddenNames
+    private static final List<String> forbiddenColumnOnlyNames = Arrays.asList(
+            //a record DTO cannot declare a component named like a method of Object (JLS 8.10.1)
+            "clone", "finalize", "getclass", "hashcode", "notify", "notifyall", "tostring", "wait",
+            //the DTO's static builder() and its Builder class
+            "builder",
+            //a column interface of these names would shadow the type the generated sources import
+            "column", "table", "map", "list", "objects", "arrays"
+    );
+
+    //the simple names the generated entities refer to without qualification: a DTO of such a name (a table MAP,
+    //LIST, OBJECTS, ENTITY, ...) would shadow the type once imported into its entity
+    private static final List<String> typeNamesUsedByEntities = Arrays.asList(
+            "Arrays", "List", "Map", "Objects", "Object", "String", "Override", "SuppressWarnings", "Any",
+            "Column", "CompositeColumns", "DaobabCache", "DtoTable", "Entity", "PrimaryCompositeKey", "PrimaryKey",
+            "RelatedTo", "Table", "TableColumn", "TableInformation"
+    );
+
     private JavaPackageResolver() {
+    }
+
+    /**
+     * Whether a generated entity refers to a type of this simple name without qualification, so that a DTO of the
+     * same name has to stay fully qualified in the entity instead of being imported (the generator and the
+     * annotation processor alike).
+     *
+     * @param simpleName the DTO's simple name
+     * @return true when importing a type of this name would shadow one the entity uses
+     */
+    public static boolean isTypeNameUsedByEntities(String simpleName) {
+        return typeNamesUsedByEntities.contains(simpleName);
+    }
+
+    /**
+     * Whether a column field name has to be changed (the generator and the annotation processor append
+     * {@code Column}): a Java or Daobab keyword, a Windows-reserved name, a name a record component cannot have,
+     * or a name that would shadow a type the generated sources use. Case-insensitive.
+     *
+     * @param fieldName the capitalized field name
+     * @return true when the name cannot be used as it is
+     */
+    public static boolean isForbiddenColumnName(String fieldName) {
+        if (fieldName == null) return false;
+        String lower = fieldName.toLowerCase(Locale.ROOT);
+        return forbiddenNames.contains(lower) || forbiddenColumnOnlyNames.contains(lower);
     }
 
     /**

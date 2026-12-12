@@ -177,7 +177,7 @@ public class GeneralWhereAnd<E> implements WherePredicate<E> {
                 return new DateMatchLT(dateValueFromWrapper);
             }
             case LTEQ: {
-                return new DateMatchGTEQ(dateValueFromWrapper);
+                return new DateMatchLTEQ(dateValueFromWrapper);
             }
             default: {
                 throw new UnhandledOperator(operator);

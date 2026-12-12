@@ -66,12 +66,12 @@ public class ProcedureParameters {
 
     /** The value bound to the given column. */
     public <F> F getValue(Column<?, F, ?> column) {
-        return plate.getValue(column);
+        return plate().getValue(column);
     }
 
     /** The value bound to the named parameter. */
     public <F> F getValue(String name) {
-        return plate.getValue(name);
+        return plate().getValue(name);
     }
 
     /** The parameter values, in order. */
@@ -98,7 +98,7 @@ public class ProcedureParameters {
             throw new DaobabException(this.getClass().getSimpleName() + " - there is " + this.length + " parameters, but the amount of values: " + objects.length + " is not equal");
         }
         for (int i = 0; i < getColumns().size(); i++) {
-            plate.setValue(getColumns().get(i), objects[i]);
+            plate().setValue(getColumns().get(i), objects[i]);
         }
     }
 
@@ -107,7 +107,7 @@ public class ProcedureParameters {
         if (position > (length + 1))
             throw new DaobabException("position greater than allowed value which is " + length);
         if (position <= 0) throw new DaobabException("position must be greater than 0 ");
-        plate.setValue(columns.get(position - 1), value);
+        plate().setValue(columns.get(position - 1), value);
     }
 
     /** Registers the column at the given 1-based position (defines the parameter, not its value). */
@@ -122,6 +122,18 @@ public class ProcedureParameters {
     /** Registers a named parameter of the given type at the given position. */
     protected <F> void specifyValue(int position, String name, Class<F> type) {
         specifyValue(position, DummyColumnTemplate.dummyColumn(name, type));
+    }
+
+    /**
+     * The plate holding the values. The column and length constructors leave it to be created here, once the
+     * columns are known (a subclass specifies them after the constructor): it used to stay {@code null}, so
+     * setting or reading any value of such parameters threw a {@code NullPointerException}.
+     */
+    private Plate plate() {
+        if (plate == null) {
+            plate = new Plate(new ArrayList<Field>(columns));
+        }
+        return plate;
     }
 
     /** The parameter columns, in order. */

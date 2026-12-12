@@ -90,8 +90,12 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        EntityList<E> results = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
-        results.orderAndLimit((Query<E, ?, ?>) query);
+        Entities<E> results = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass())
+                .orderAndLimit((Query<E, ?, ?>) query);
+        if (results.isEmpty()) {
+            if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
+            return null;
+        }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 1);
         return (E1) results.getFirst();
     }
@@ -102,8 +106,8 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        EntityList<E> results = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
-        results.orderAndLimit((Query<E, ?, ?>) query);
+        Entities<E> results = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass())
+                .orderAndLimit((Query<E, ?, ?>) query);
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, results.size());
         return (Entities<E1>) results;
     }
@@ -183,17 +187,20 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
             copy.sort(comparator);
             return copy.limit(query);
         } else {
-            return limit(query);
+            //without an order the limit was already applied while filtering (EntitiesBufferIndexed.finalFilter),
+            //so applying it again here would skip the offset a second time
+            return this;
         }
     }
 
     public Entities<E> limit(Query<E, ?, ?> query) {
         if (query != null && query.getLimit() != null) {
             Limit limit = query.getLimit();
-            if (limit.getOffset() + limit.getLimit() < size()) {
-                return new EntityList<>(subList(limit.getOffset(), limit.getOffset() + limit.getLimit()), this.entityClazz);
-            } else if (limit.getOffset() > 0) {
-                return new EntityList<>(subList(limit.getOffset(), size()), this.entityClazz);
+            //a limit of 0 means "no limit" (only an offset), the same as in the filtering
+            int from = Math.min(limit.getOffset(), size());
+            int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), size()) : size();
+            if (from > 0 || to < size()) {
+                return new EntityList<>(subList(from, to), this.entityClazz);
             }
         }
         return this;

@@ -23,7 +23,7 @@ public class ColumnAnalysator {
     static void fixColumnName(GenerateColumn col) {
         if (col == null) return;
         if (col.getFinalFieldName() == null || col.getFinalFieldName().isEmpty()) return;
-        if (JavaPackageResolver.forbiddenNames.contains(col.getFinalFieldName().toLowerCase())) {
+        if (JavaPackageResolver.isForbiddenColumnName(col.getFinalFieldName())) {
             col.setFinalFieldName(col.getFinalFieldName() + "Column");
         }
     }

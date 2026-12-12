@@ -1,11 +1,13 @@
 package io.daobab.target.database.connection;
 
 import io.daobab.dict.DictDatabaseType;
+import io.daobab.model.ProcedureParameters;
 import io.daobab.query.base.QuerySpecialParameters;
 import io.daobab.statement.condition.Order;
 import io.daobab.target.database.MockDataBase;
 import io.daobab.target.database.converter.dateformat.DatabaseDateConverterMySql;
 import io.daobab.target.database.query.*;
+import io.daobab.target.database.query.base.DataBaseWhereAnd;
 import io.daobab.target.database.query.frozen.DaoParam;
 import io.daobab.target.database.query.frozen.FrozenDataBaseQueryField;
 import io.daobab.test.dao.Lang;
@@ -16,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -71,7 +75,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = query.toSqlQuery();
 
         assertEquals("select ihs1.TITLE from FILM ihs1 where ihs1.TITLE = ?", normalize(sql));
-        assertEquals(Collections.singletonList("MATRIX"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Collections.singletonList("MATRIX"), mysql.toBoundSqlQuery(query).parameters());
     }
 
     @Test
@@ -82,7 +86,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = query.toSqlQuery();
 
         assertEquals(0, placeholders(sql));
-        assertTrue(query.getIdentifierStorage().getBoundParameters().isEmpty());
+        assertTrue(mysql.toBoundSqlQuery(query).parameters().isEmpty());
         assertTrue(normalize(sql).contains("ihs1.DESCRIPTION is NULL"));
     }
 
@@ -94,7 +98,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = query.toSqlQuery();
 
         assertTrue(normalize(sql).contains("ihs1.TITLE LIKE ?"));
-        assertEquals(Collections.singletonList("%MAT%"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Collections.singletonList("%MAT%"), mysql.toBoundSqlQuery(query).parameters());
     }
 
     @Test
@@ -105,7 +109,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = query.toSqlQuery();
 
         assertTrue(normalize(sql).contains("ihs1.LENGTH in (?,?,?)"));
-        assertEquals(Arrays.asList(90, 120, 150), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Arrays.asList(90, 120, 150), mysql.toBoundSqlQuery(query).parameters());
     }
 
     @Test
@@ -118,7 +122,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = query.toSqlQuery();
 
         assertTrue(normalize(sql).contains("ihs1.LENGTH = ? or ihs1.LENGTH = ?"));
-        assertEquals(Arrays.asList(90, 120), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Arrays.asList(90, 120), mysql.toBoundSqlQuery(query).parameters());
     }
 
     @Test
@@ -147,7 +151,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         //the inner query gets its own identifier storage, so its aliases start from ihs1 again
         assertTrue(normalized.contains("ihs1.LANGUAGE_ID in ( select ihs1.LANGUAGE_ID from LANGUAGE ihs1 where ihs1.NAME = ?)"),
                 "unexpected sql: " + normalized);
-        assertEquals(Arrays.asList("PG", "English"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Arrays.asList("PG", "English"), mysql.toBoundSqlQuery(query).parameters());
     }
 
     //------------------------------------------------ order, group, union ------------------------------------------------
@@ -182,7 +186,7 @@ class TestSqlProducerGeneration implements SakilaTables {
 
         assertTrue(normalized.contains("union"));
         assertEquals(2, placeholders(sql));
-        assertEquals(Arrays.asList("PG", "ALIEN"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Arrays.asList("PG", "ALIEN"), mysql.toBoundSqlQuery(query).parameters());
     }
 
     //------------------------------------------------ limit per dialect ------------------------------------------------
@@ -223,7 +227,7 @@ class TestSqlProducerGeneration implements SakilaTables {
                 .toSqlQuery();
 
         String normalized = normalize(sql);
-        assertTrue(normalized.contains("ROWNUM <= '10'"));
+        assertTrue(normalized.contains("ROWNUM <= 10"));
         assertTrue(normalized.contains("ihs1.RATING = ?"));
     }
 
@@ -237,7 +241,31 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = mysql.toDeleteSqlQuery(query);
 
         assertEquals("delete from FILM where TITLE = ?", normalize(sql));
-        assertEquals(Collections.singletonList("MATRIX"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Collections.singletonList("MATRIX"), mysql.toBoundDeleteSqlQuery(query).parameters());
+    }
+
+    @Test
+    void aSingleTableDeleteOnMySqlNamesNoAliasInTheOrderEither() {
+        DataBaseQueryDelete<Film> query = new DataBaseQueryDelete<>(mysql, tabFilm)
+                .whereEqual(tabFilm.colTitle(), "MATRIX")
+                .orderBy(() -> new Order().asc(tabFilm.colLength()));
+
+        //an alias in the order (ihs1.LENGTH) referred to a table alias the statement never declared
+        assertEquals("delete from FILM where TITLE = ? order by LENGTH asc", normalize(mysql.toDeleteSqlQuery(query)));
+    }
+
+    @Test
+    void aDeleteOnMySqlJoiningAnotherTableNamesTheAliasToDeleteFrom() {
+        DataBaseQueryDelete<Film> query = new DataBaseQueryDelete<>(mysql, tabFilm)
+                .join(tabLanguage, tabFilm.colLanguageId())
+                .whereEqual(tabLanguage.colName(), Lang.English);
+
+        String sql = normalize(mysql.toDeleteSqlQuery(query));
+
+        //MySQL takes aliases in a delete across several tables only in the "delete alias from" form
+        assertTrue(sql.startsWith("delete ihs1 from FILM ihs1 "), sql);
+        assertTrue(sql.contains("join LANGUAGE ihs2 on"), sql);
+        assertTrue(sql.endsWith("where ihs2.NAME = ?"), sql);
     }
 
     @Test
@@ -248,7 +276,7 @@ class TestSqlProducerGeneration implements SakilaTables {
         String sql = h2.toDeleteSqlQuery(query);
 
         assertEquals("delete from FILM ihs1 where ihs1.TITLE = ?", normalize(sql));
-        assertEquals(Collections.singletonList("MATRIX"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Collections.singletonList("MATRIX"), h2.toBoundDeleteSqlQuery(query).parameters());
     }
 
     //------------------------------------------------ update ------------------------------------------------
@@ -302,7 +330,7 @@ class TestSqlProducerGeneration implements SakilaTables {
     //------------------------------------------------ frozen queries ------------------------------------------------
 
     @Test
-    void frozenQueryInlinesValuesAndKeepsDaoParamMarker() {
+    void frozenQueryBindsValuesAndKeepsDaoParamMarker() {
         FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
                 .whereEqual(tabFilm.colTitle(), "MATRIX")
                 .limitBy(DaoParam.param(1))
@@ -310,8 +338,8 @@ class TestSqlProducerGeneration implements SakilaTables {
 
         String frozenSql = frozen.getFrozenQuery();
 
-        assertEquals(0, placeholders(frozenSql));
-        assertTrue(frozenSql.contains("'MATRIX'"));
+        assertEquals(1, placeholders(frozenSql));
+        assertFalse(frozenSql.contains("MATRIX"), frozenSql);
         assertTrue(frozenSql.contains("~~~1~~~"));
         assertEquals(1, frozen.getQueryParametersInjectionPoints().size());
     }
@@ -322,15 +350,170 @@ class TestSqlProducerGeneration implements SakilaTables {
                 .limitBy(DaoParam.param(1))
                 .freezeQuery();
 
-        String sql = mysql.withParameters(frozen, Collections.singletonList(10));
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, Collections.singletonList(10));
 
-        assertFalse(sql.contains("~~~"));
-        assertTrue(sql.contains("10"));
+        assertFalse(bound.sql().contains("~~~"));
+        //the limit keyword used to be left out for a limit given as a parameter
+        assertTrue(normalize(bound.sql()).endsWith("limit ?"), bound.sql());
+        assertEquals(List.of(10), bound.parameters());
+        assertEquals(bound.sql(), mysql.withParameters(frozen, Collections.singletonList(10)));
+    }
+
+    @Test
+    void frozenQueryParameterValueIsBoundNotWrittenIntoTheSql() {
+        FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
+                .whereEqual(tabFilm.colTitle(), DaoParam.param(1))
+                .freezeQuery();
+        //on MySQL the backslash escaped the doubled apostrophe, ending the literal before "OR"
+        String injection = "\\' OR 1=1 -- ";
+
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, List.of(injection));
+
+        assertEquals("select ihs1.TITLE from FILM ihs1 where ihs1.TITLE = ?", normalize(bound.sql()));
+        assertEquals(List.of(injection), bound.parameters());
+    }
+
+    @Test
+    void frozenQueryKeepsTheOrderOfValuesAndParameters() {
+        DataBaseWhereAnd where = new DataBaseWhereAnd();
+        where.equal(tabFilm.colRating(), "PG");
+        where.greater(tabFilm.colLength(), DaoParam.param(1));
+        where.equal(tabFilm.colTitle(), "MATRIX");
+        FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
+                .where(where)
+                .freezeQuery();
+
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, List.of(120));
+
+        //the values follow the placeholders of the SQL, wherever the parameter lands among them
+        assertTrue(normalize(bound.sql()).endsWith("where ihs1.RATING = ? and ihs1.TITLE = ? and ihs1.LENGTH > ?"), bound.sql());
+        assertEquals(List.of("PG", "MATRIX", 120), bound.parameters());
+    }
+
+    @Test
+    void frozenQueryCollectionParameterTakesAPlaceholderPerElement() {
+        FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colLength(), DaoParam.param(1))
+                .freezeQuery();
+
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, List.of(List.of(90, 120)));
+
+        assertTrue(normalize(bound.sql()).contains("ihs1.LENGTH in (?,?)"), bound.sql());
+        assertEquals(List.of(90, 120), bound.parameters());
+    }
+
+    @Test
+    void frozenQueryCountsTheParametersOfItsSubQueries() {
+        FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
+                .whereAnd(and -> and
+                        .equal(tabFilm.colRating(), "PG")
+                        .in(tabFilm.colLanguageId(), mysql.select(tabLanguage.colLanguageId())
+                                .whereEqual(tabLanguage.colName(), DaoParam.param(1))))
+                .freezeQuery();
+
+        //the parameter of the sub query used to be registered on the sub query alone, so it could not be given
+        assertEquals(1, frozen.getQueryParametersInjectionPoints().size());
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, List.of(Lang.English));
+
+        assertEquals(List.of("PG", "English"), bound.parameters());
+    }
+
+    @Test
+    void frozenOracleLimitParameterIsAPlaceholder() {
+        FrozenDataBaseQueryField<Film, String> frozen = oracle.select(tabFilm.colTitle())
+                .limitBy(DaoParam.param(1))
+                .freezeQuery();
+
+        BoundSql bound = oracle.toBoundFrozenSqlQuery(frozen, List.of(10));
+
+        assertTrue(normalize(bound.sql()).contains("ROWNUM <= ?"), bound.sql());
+        assertEquals(List.of(10), bound.parameters());
+    }
+
+    //------------------------------------------------ IN lists ------------------------------------------------
+
+    @Test
+    void aLongListOfNumbersIsWrittenIntoTheSql() {
+        List<Integer> lengths = IntStream.rangeClosed(1, mysql.maxBoundInListSize() + 1).boxed().toList();
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colLength(), lengths.toArray(new Integer[0]));
+
+        BoundSql bound = mysql.toBoundSqlQuery(query);
+
+        //each value used to be a parameter: past 2100 of them Microsoft SQL Server refuses the statement
+        assertEquals(0, placeholders(bound.sql()));
+        assertTrue(normalize(bound.sql()).contains("ihs1.LENGTH in (1,2,3,"), bound.sql());
+        assertTrue(bound.parameters().isEmpty());
+    }
+
+    @Test
+    void aListUpToTheLimitIsBound() {
+        Integer[] lengths = IntStream.rangeClosed(1, mysql.maxBoundInListSize()).boxed().toArray(Integer[]::new);
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colLength(), lengths);
+
+        BoundSql bound = mysql.toBoundSqlQuery(query);
+
+        assertEquals(lengths.length, placeholders(bound.sql()));
+        assertEquals(List.of(lengths), bound.parameters());
+    }
+
+    @Test
+    void aLongListOfTextsStaysBound() {
+        String[] titles = IntStream.rangeClosed(1, mysql.maxBoundInListSize() + 1).mapToObj(i -> "T" + i).toArray(String[]::new);
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colTitle(), titles);
+
+        BoundSql bound = mysql.toBoundSqlQuery(query);
+
+        assertEquals(titles.length, placeholders(bound.sql()));
+        assertEquals(List.of(titles), bound.parameters());
+    }
+
+    @Test
+    void aNullInAListIsLeftOut() {
+        DataBaseQueryField<Film, String> query = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colLength(), 90, null, 120);
+
+        BoundSql bound = mysql.toBoundSqlQuery(query);
+
+        //it used to leave an empty slot behind: "in (?,,?)"
+        assertTrue(normalize(bound.sql()).contains("ihs1.LENGTH in (?,?)"), bound.sql());
+        assertEquals(List.of(90, 120), bound.parameters());
+    }
+
+    @Test
+    void aLongFrozenCollectionOfNumbersIsWrittenIntoTheSql() {
+        FrozenDataBaseQueryField<Film, String> frozen = mysql.select(tabFilm.colTitle())
+                .whereIn(tabFilm.colLength(), DaoParam.param(1))
+                .freezeQuery();
+        List<Integer> lengths = IntStream.rangeClosed(1, mysql.maxBoundInListSize() + 1).boxed().toList();
+
+        BoundSql bound = mysql.toBoundFrozenSqlQuery(frozen, List.of(lengths));
+
+        assertEquals(0, placeholders(bound.sql()));
+        assertTrue(bound.parameters().isEmpty());
+    }
+
+    //------------------------------------------------ literals ------------------------------------------------
+
+    @Test
+    void aStringLiteralOnMySqlEscapesBackslashes() {
+        assertEquals("'\\\\'' OR 1=1 -- '", mysql.toSqlStringLiteral("\\' OR 1=1 -- "));
+        assertEquals("'O''Brien'", mysql.toSqlStringLiteral("O'Brien"));
+    }
+
+    @Test
+    void aStringLiteralElsewhereKeepsBackslashes() {
+        //a backslash is an ordinary character there: doubling it would change the value
+        assertEquals("'a\\b'", postgres.toSqlStringLiteral("a\\b"));
+        assertEquals("'O''Brien'", postgres.toSqlStringLiteral("O'Brien"));
     }
 
     //------------------------------------------------ procedure values ------------------------------------------------
 
     @Test
+    @SuppressWarnings("deprecation")
     void procedureTimeValueKeepsTimeOfDay() {
         mysql.setDatabaseDateConverter(new DatabaseDateConverterMySql());
         java.sql.Time time = java.sql.Time.valueOf("10:15:30");
@@ -341,6 +524,30 @@ class TestSqlProducerGeneration implements SakilaTables {
     }
 
     @Test
+    void procedureArgumentsAreBound() {
+        ProcedureParameters input = new ProcedureParameters(tabFilm.colTitle(), tabFilm.colLength(), tabFilm.colDescription());
+        input.setValues("\\' OR 1=1 -- ", 120, null);
+
+        BoundSql call = mysql.toBoundCallProcedureSqlQuery("film_in_stock", input, mysql);
+
+        assertEquals("call film_in_stock (?,?,null)", call.sql());
+        assertEquals(List.of("\\' OR 1=1 -- ", 120), call.parameters());
+        assertEquals(call.sql(), mysql.toCallProcedureSqlQuery("film_in_stock", input, mysql));
+    }
+
+    @Test
+    void aProcedureDateArgumentIsBoundAsASqlDate() {
+        ProcedureParameters input = new ProcedureParameters(tabFilm.colLastUpdate());
+        java.util.Date date = new java.util.Date(0);
+        input.setValues(date);
+
+        BoundSql call = mysql.toBoundCallProcedureSqlQuery("p", input, mysql);
+
+        assertEquals(List.of(new java.sql.Date(0)), call.parameters());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
     void procedureValuesRendering() {
         assertEquals("null", mysql.toProcedureSQL(null, new StringBuilder(), mysql).toString());
         assertEquals("'MATRIX'", mysql.toProcedureSQL("MATRIX", new StringBuilder(), mysql).toString());
@@ -359,6 +566,6 @@ class TestSqlProducerGeneration implements SakilaTables {
         String second = query.toSqlQuery();
 
         assertEquals(first, second);
-        assertEquals(Collections.singletonList("PG"), query.getIdentifierStorage().getBoundParameters());
+        assertEquals(Collections.singletonList("PG"), mysql.toBoundSqlQuery(query).parameters());
     }
 }

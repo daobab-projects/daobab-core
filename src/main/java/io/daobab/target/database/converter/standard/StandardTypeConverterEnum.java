@@ -44,12 +44,12 @@ public class StandardTypeConverterEnum<E extends Enum> extends TypeConverterStri
     /** Renders the constant's name as a quoted SQL literal, or {@code null}. */
     @Override
     public String convertWritingTarget(Enum to) {
-        return to == null ? null : "'" + to + "'";
+        return to == null ? null : StandardTypeConverterString.valueStringToSQL(to.name());
     }
 
     /** Binds the constant's name, or {@code null}. */
     @Override
     public Object convertWritingParameter(Enum to) {
-        return to == null ? null : to.toString();
+        return to == null ? null : to.name();
     }
 }

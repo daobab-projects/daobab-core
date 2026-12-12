@@ -3,6 +3,7 @@ package io.daobab.processor;
 import io.daobab.annotation.DaobabColumn;
 import io.daobab.annotation.DaobabDataBase;
 import io.daobab.annotation.DaobabTable;
+import io.daobab.generator.JavaPackageResolver;
 
 import javax.annotation.processing.AbstractProcessor;
 import javax.annotation.processing.RoundEnvironment;
@@ -69,6 +70,16 @@ public class DaobabEntityProcessor extends AbstractProcessor {
             return entityName.substring(0, entityName.length() - "Entity".length());
         }
         return entityName;
+    }
+
+    /** Escapes a value for a Java string literal of the generated source ({@code \} and {@code "}). */
+    private static String javaLiteral(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    /** Escapes a value for the generated Javadoc: the HTML specials, and the comment end sequence. */
+    private static String docText(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*/", "*&#47;");
     }
 
     private static String capitalize(String name) {
@@ -207,15 +218,13 @@ public class DaobabEntityProcessor extends AbstractProcessor {
     }
 
     /**
-     * Every abstract, parameterless method of the definition describes one column.
+     * Every abstract, parameterless method of the definition describes one column - its own ones and the ones it
+     * inherits from its super interfaces (see {@link #columnMethods(TypeElement)}).
      */
     private List<ColumnModel> readColumns(TypeElement definition) {
         List<ColumnModel> columns = new ArrayList<>();
 
-        for (ExecutableElement method : ElementFilter.methodsIn(definition.getEnclosedElements())) {
-            if (method.getModifiers().contains(Modifier.DEFAULT) || method.getModifiers().contains(Modifier.STATIC)) {
-                continue;
-            }
+        for (ExecutableElement method : columnMethods(definition)) {
             if (!method.getParameters().isEmpty() || method.getReturnType().getKind() == TypeKind.VOID) {
                 error(method, "A column method has to be parameterless and has to return the column type");
                 return null;
@@ -226,8 +235,23 @@ public class DaobabEntityProcessor extends AbstractProcessor {
 
             ColumnModel column = new ColumnModel();
             column.fieldName = capitalize(methodName);
+            //the generator's rule (ColumnAnalysator.fixColumnName): a column named "id" would clash with
+            //PrimaryKey.getId(), a record component cannot be named "hashCode", a "Column" interface would
+            //shadow io.daobab.model.Column, ... - such a name gets the "Column" suffix
+            if (JavaPackageResolver.isForbiddenColumnName(column.fieldName)) {
+                column.fieldName = column.fieldName + "Column";
+            }
             column.fieldType = boxedTypeName(method.getReturnType());
             column.returnType = method.getReturnType();
+            if (isCollectionOrOptional(method.getReturnType())) {
+                //such a column is created with its element type at runtime (DaobabCache refuses one without it)
+                column.innerType = elementTypeName(method.getReturnType());
+                if (column.innerType == null) {
+                    error(method, "A collection or Optional column has to declare a concrete element type,"
+                            + " e.g. List<String>");
+                    return null;
+                }
+            }
             if (settings == null) {
                 column.columnName = toUpperSnakeCase(methodName);
             } else {
@@ -246,9 +270,69 @@ public class DaobabEntityProcessor extends AbstractProcessor {
                     column.converterType = processingEnv.getTypeUtils().erasure(converter).toString();
                 }
             }
+            if (column.innerType != null && column.converterType != null) {
+                error(method, "A type converter cannot be declared on a collection or Optional column");
+                return null;
+            }
             columns.add(column);
         }
         return columns;
+    }
+
+    /**
+     * The column methods of a definition: the ones it inherits from its super interfaces first (e.g. the audit
+     * columns of a shared base definition), in their declaration order, then its own ones. A method redeclared
+     * lower in the hierarchy takes the place of the inherited one, so its own {@link DaobabColumn} counts.
+     */
+    private List<ExecutableElement> columnMethods(TypeElement definition) {
+        Map<String, ExecutableElement> methods = new LinkedHashMap<>();
+        collectColumnMethods(definition, methods, new HashSet<>());
+        return new ArrayList<>(methods.values());
+    }
+
+    private void collectColumnMethods(TypeElement type, Map<String, ExecutableElement> methods, Set<String> visited) {
+        if (!visited.add(type.getQualifiedName().toString())) {
+            return;
+        }
+        for (TypeMirror superInterface : type.getInterfaces()) {
+            if (processingEnv.getTypeUtils().asElement(superInterface) instanceof TypeElement superType) {
+                collectColumnMethods(superType, methods, visited);
+            }
+        }
+        for (ExecutableElement method : ElementFilter.methodsIn(type.getEnclosedElements())) {
+            Set<Modifier> modifiers = method.getModifiers();
+            if (modifiers.contains(Modifier.DEFAULT) || modifiers.contains(Modifier.STATIC) || modifiers.contains(Modifier.PRIVATE)) {
+                continue;
+            }
+            //a redeclared method replaces the inherited one, keeping its position
+            methods.put(method.getSimpleName().toString(), method);
+        }
+    }
+
+    /**
+     * Whether the type is a {@code Collection} or an {@code Optional}: a column of such a type needs its element type.
+     */
+    private boolean isCollectionOrOptional(TypeMirror type) {
+        if (type.getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        var types = processingEnv.getTypeUtils();
+        var elements = processingEnv.getElementUtils();
+        TypeMirror erased = types.erasure(type);
+        return types.isAssignable(erased, types.erasure(elements.getTypeElement("java.util.Collection").asType()))
+                || types.isSameType(erased, types.erasure(elements.getTypeElement("java.util.Optional").asType()));
+    }
+
+    /**
+     * The erased element type of a collection or {@code Optional} (e.g. {@code java.lang.String} of a
+     * {@code List<String>}), or {@code null} when it gives none: a raw type, a wildcard or a type variable.
+     */
+    private String elementTypeName(TypeMirror type) {
+        List<? extends TypeMirror> arguments = ((DeclaredType) type).getTypeArguments();
+        if (arguments.size() != 1 || arguments.get(0).getKind() != TypeKind.DECLARED) {
+            return null;
+        }
+        return processingEnv.getTypeUtils().erasure(arguments.get(0)).toString();
     }
 
     /**
@@ -273,7 +357,8 @@ public class DaobabEntityProcessor extends AbstractProcessor {
      * {@code BookEntity tabBook = new BookEntity();}) - the compile time counterpart of the
      * hand written {@code MetaDataTables} and of the {@code Tables} interface emitted by the generator.
      */
-    private void writeTablesInterface(TypeElement configElement, Map<String, List<TypeElement>> definitionsByPackage) throws IOException {
+    private void writeTablesInterface(TypeElement configElement, Map<String, List<TypeElement>> definitionsByPackage,
+                                      Map<String, EntityContext> preparedContexts) throws IOException {
         DaobabDataBase db = configElement.getAnnotation(DaobabDataBase.class);
 
         String elementPackage = processingEnv.getElementUtils().getPackageOf(configElement).getQualifiedName().toString();
@@ -331,8 +416,20 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         }
 
         List<EntityRef> refs = new ArrayList<>();
+        Map<String, EntityRef> refsByField = new HashMap<>();
         for (TypeElement definition : definitions) {
-            refs.add(resolveEntityRef(definition));
+            EntityRef ref = resolveEntityRef(definition);
+            //the field and the import come from the entity's simple name: two entities sharing it would make
+            //an ambiguous import and a duplicate field
+            EntityRef other = refsByField.putIfAbsent("tab" + stripEntitySuffix(ref.entityName), ref);
+            if (other != null) {
+                error(configElement, "@DaobabDataBase \"" + db.name() + "\" gathers two entities named alike: "
+                        + other.entityPackage + "." + other.entityName + " and " + ref.entityPackage + "." + ref.entityName
+                        + " would share the field tab" + stripEntitySuffix(ref.entityName)
+                        + ". Set the entityName of one of their definitions.");
+                return;
+            }
+            refs.add(ref);
         }
 
         StringBuilder sb = new StringBuilder();
@@ -358,7 +455,12 @@ public class DaobabEntityProcessor extends AbstractProcessor {
                     ? toUpperSnakeCase(stripEntitySuffix(ref.entityName)) : table.tableName();
             String fieldName = "tab" + stripEntitySuffix(ref.entityName);
 
-            sb.append(tableDoc(tableName, readColumns(definition)));
+            //the prepared columns carry the final (disambiguated) names the entity was generated with; a
+            //definition that failed its preparation has already been reported, so it gets no doc
+            EntityContext prepared = preparedContexts.get(definition.getQualifiedName().toString());
+            if (prepared != null) {
+                sb.append(tableDoc(tableName, prepared.columns));
+            }
             sb.append("\t").append(ref.entityName).append(" ").append(fieldName)
                     .append(" = new ").append(ref.entityName).append("();\n\n");
         }
@@ -388,18 +490,18 @@ public class DaobabEntityProcessor extends AbstractProcessor {
             wName = Math.max(wName, nameCell(c).length());
             wType = Math.max(wType, simpleName(c.fieldType).length());
             wSize = Math.max(wSize, sizeCell(c).length());
-            wDbName = Math.max(wDbName, c.columnName.length());
+            wDbName = Math.max(wDbName, docText(c.columnName).length());
         }
 
         StringBuilder sb = new StringBuilder();
         sb.append("\t/**\n");
-        sb.append("\t * Table <b>").append(tableName).append("</b>:\n");
+        sb.append("\t * Table <b>").append(docText(tableName)).append("</b>:\n");
         sb.append("\t * <pre>\n");
         sb.append("\t * <u>").append(pad("Name", wName)).append(pad("Type", wType))
                 .append(pad("Size", wSize)).append(pad("DBName", wDbName)).append("</u>\n");
         for (ColumnModel c : sorted) {
             sb.append("\t * ").append(pad(nameCell(c), wName)).append(pad(simpleName(c.fieldType), wType))
-                    .append(pad(sizeCell(c), wSize)).append(pad(c.columnName, wDbName)).append("\n");
+                    .append(pad(sizeCell(c), wSize)).append(pad(docText(c.columnName), wDbName)).append("\n");
         }
         sb.append("\t * </pre>\n");
         sb.append("\t */\n");
@@ -632,6 +734,14 @@ public class DaobabEntityProcessor extends AbstractProcessor {
                     continue; //a hand-written interface of another type, fall back to the type-qualified candidate
                 }
                 generatedColumns.put(fqcn, column.fieldType);
+                if (column.converterType != null) {
+                    //recorded, so the other definitions sharing the column are checked against this converter
+                    generatedColumnConverters.put(fqcn, column.converterType);
+                    warning(definition, "Column " + candidate + " declares the type converter " + column.converterType
+                            + ", but reuses the existing interface " + fqcn + " as it is: the converter applies only if"
+                            + " that interface pins it too, as one generated with it does. Remove the interface to have"
+                            + " it generated, or set another columnPackage.");
+                }
                 column.fieldName = candidate;
                 return true;
             }
@@ -667,7 +777,7 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         sb.append("\t * <caption>column usage</caption>\n");
         sb.append("\t * <tr><th>Table</th><th>Type</th><th>Size</th><th>Not null</th></tr>\n");
         for (ColumnUsage usage : usages) {
-            sb.append("\t * <tr><td>").append(usage.tableName)
+            sb.append("\t * <tr><td>").append(docText(usage.tableName))
                     .append("</td><td>").append(simpleName(usage.fieldType))
                     .append("</td><td>").append(usage.lob ? "LOB" : (usage.size > 0 ? Integer.toString(usage.size) : "-"))
                     .append("</td><td>").append(usage.notNull)
@@ -706,13 +816,17 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         sb.append(doc);
         sb.append("\t@SuppressWarnings({\"rawtypes\", \"unchecked\"})\n");
         sb.append("\tdefault Column<E, ").append(type).append(", ").append(name).append("> col").append(name).append("() {\n");
-        if (column.converterType == null) {
-            sb.append("\t\treturn DaobabCache.getColumn(\"").append(name).append("\", \"").append(column.columnName)
+        if (column.innerType != null) {
+            //a collection or Optional column carries its element type
+            sb.append("\t\treturn DaobabCache.getColumn(\"").append(name).append("\", \"").append(javaLiteral(column.columnName))
+                    .append("\", (Table<?>) this, ").append(type).append(".class, ").append(column.innerType).append(".class);\n");
+        } else if (column.converterType == null) {
+            sb.append("\t\treturn DaobabCache.getColumn(\"").append(name).append("\", \"").append(javaLiteral(column.columnName))
                     .append("\", (Table<?>) this, ").append(type).append(".class);\n");
         } else {
             //pin the declared converter to the column, so DatabaseConverterManager uses it in preference
             //to the automatically resolved one (the col() yields a Column whose getColumnTypeConverter() returns it)
-            sb.append("\t\treturn DaobabCache.getColumnWithConverter(\"").append(name).append("\", \"").append(column.columnName)
+            sb.append("\t\treturn DaobabCache.getColumnWithConverter(\"").append(name).append("\", \"").append(javaLiteral(column.columnName))
                     .append("\", (Table<?>) this, ").append(type).append(".class, ").append(column.converterType).append(".class);\n");
         }
         sb.append("\t}\n");
@@ -795,6 +909,10 @@ public class DaobabEntityProcessor extends AbstractProcessor {
             }
         }
 
+        Map<String, EntityContext> preparedContexts = new HashMap<>();
+        for (EntityContext context : contexts) {
+            preparedContexts.put(context.definition.getQualifiedName().toString(), context);
+        }
         //assemble the database interfaces gathering every entity of a @DaobabDataBase into one place
         for (Element element : sortedByName(roundEnv.getElementsAnnotatedWith(DaobabDataBase.class))) {
             if (element.getKind() != ElementKind.INTERFACE && element.getKind() != ElementKind.CLASS) {
@@ -802,7 +920,7 @@ public class DaobabEntityProcessor extends AbstractProcessor {
                 continue;
             }
             try {
-                writeTablesInterface((TypeElement) element, definitionsByPackage);
+                writeTablesInterface((TypeElement) element, definitionsByPackage, preparedContexts);
             } catch (IOException e) {
                 error(element, "Cannot write a generated source: " + e.getMessage());
             }
@@ -860,8 +978,10 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         ColumnModel pk = pkColumns.size() == 1 ? pkColumns.getFirst() : null;
         boolean compositePk = pkColumns.size() > 1;
 
-        //the column interfaces are imported by their simple names, so a DTO of the same name has to stay fully qualified
-        boolean dtoNameCollides = columns.stream().anyMatch(c -> c.fieldName.equals(dtoName));
+        //the column interfaces are imported by their simple names, so a DTO of the same name has to stay fully
+        //qualified - as does a DTO named like a type the entity refers to unqualified (Map, List, Objects, ...)
+        boolean dtoNameCollides = columns.stream().anyMatch(c -> c.fieldName.equals(dtoName))
+                || JavaPackageResolver.isTypeNameUsedByEntities(dtoName);
         String dtoRef = dtoNameCollides ? dtoPackage + "." + dtoName : dtoName;
 
         StringBuilder sb = new StringBuilder();
@@ -877,7 +997,7 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         sb.append("import java.util.*;\n\n");
 
         sb.append("@SuppressWarnings({\"rawtypes\", \"unused\"})\n");
-        sb.append("@TableInformation(name = \"").append(tableName).append("\")\n");
+        sb.append("@TableInformation(name = \"").append(javaLiteral(tableName)).append("\")\n");
         sb.append("public class ").append(entityName).append(" extends ");
         if (generateDto) {
             sb.append("DtoTable<").append(entityName).append(", ").append(dtoRef).append(">");
@@ -999,9 +1119,6 @@ public class DaobabEntityProcessor extends AbstractProcessor {
 
         StringBuilder sb = new StringBuilder();
         sb.append("package ").append(dtoPackage).append(";\n\n");
-        if (pk != null) {
-            sb.append("import java.util.Objects;\n\n");
-        }
 
         //a record: one component per column, in column order
         sb.append("public record ").append(dtoName).append("(\n");
@@ -1023,15 +1140,18 @@ public class DaobabEntityProcessor extends AbstractProcessor {
             String pkField = decapitalize(pk.fieldName);
             sb.append("\t@Override\n");
             sb.append("\tpublic int hashCode() {\n");
-            sb.append("\t\treturn Objects.hashCode(").append(pkField).append(");\n");
+            sb.append("\t\treturn java.util.Objects.hashCode(").append(pkField).append(");\n");
             sb.append("\t}\n\n");
             sb.append("\t@Override\n");
             sb.append("\tpublic boolean equals(Object obj) {\n");
             sb.append("\t\tif (this == obj) return true;\n");
             sb.append("\t\tif (obj == null || getClass() != obj.getClass()) return false;\n");
             sb.append("\t\t").append(dtoName).append(" other = (").append(dtoName).append(") obj;\n");
-            sb.append("\t\treturn Objects.equals(").append(pkField).append(", other.").append(pkField).append(");\n");
+            sb.append("\t\treturn java.util.Objects.equals(").append(pkField).append(", other.").append(pkField).append(");\n");
             sb.append("\t}\n\n");
+        } else if (columns.stream().anyMatch(c -> c.returnType.getKind() == TypeKind.ARRAY)) {
+            //a record compares an array component by reference: compare all the components, the arrays by content
+            sb.append(allComponentsEquality(dtoName, columns));
         }
 
         sb.append("\tpublic static Builder builder() {\n");
@@ -1064,6 +1184,36 @@ public class DaobabEntityProcessor extends AbstractProcessor {
         writeSource(dtoPackage + "." + dtoName, sb.toString(), definition);
     }
 
+    /**
+     * The record {@code equals}/{@code hashCode} on all the components, comparing the arrays by their content -
+     * the same pair the generator emits for a DTO with an array and no single primary key.
+     */
+    private static String allComponentsEquality(String dtoName, List<ColumnModel> columns) {
+        StringBuilder hash = new StringBuilder();
+        StringBuilder equal = new StringBuilder();
+        for (int i = 0; i < columns.size(); i++) {
+            ColumnModel column = columns.get(i);
+            String field = decapitalize(column.fieldName);
+            boolean array = column.returnType.getKind() == TypeKind.ARRAY;
+            String hashOf = (array ? "java.util.Arrays.hashCode(" : "java.util.Objects.hashCode(") + field + ")";
+            hash.replace(0, hash.length(), i == 0 ? hashOf : "31 * (" + hash + ") + " + hashOf);
+            if (i > 0) equal.append("\n\t\t\t\t&& ");
+            equal.append(array ? "java.util.Arrays.equals(" : "java.util.Objects.equals(")
+                    .append(field).append(", other.").append(field).append(")");
+        }
+        return "\t@Override\n"
+                + "\tpublic int hashCode() {\n"
+                + "\t\treturn " + hash + ";\n"
+                + "\t}\n\n"
+                + "\t@Override\n"
+                + "\tpublic boolean equals(Object obj) {\n"
+                + "\t\tif (this == obj) return true;\n"
+                + "\t\tif (obj == null || getClass() != obj.getClass()) return false;\n"
+                + "\t\t" + dtoName + " other = (" + dtoName + ") obj;\n"
+                + "\t\treturn " + equal + ";\n"
+                + "\t}\n\n";
+    }
+
     private void writeSource(String fqcn, String content, Element originatingElement) throws IOException {
         JavaFileObject file = processingEnv.getFiler().createSourceFile(fqcn, originatingElement);
         try (Writer writer = file.openWriter()) {
@@ -1083,6 +1233,10 @@ public class DaobabEntityProcessor extends AbstractProcessor {
 
     private void error(Element element, String message) {
         processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message, element);
+    }
+
+    private void warning(Element element, String message) {
+        processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, message, element);
     }
 
     private void note(Element element, String message) {
@@ -1126,6 +1280,10 @@ public class DaobabEntityProcessor extends AbstractProcessor {
          * The method's declared return type, for boxing and converter validation.
          */
         TypeMirror returnType;
+        /**
+         * The erased element type of a collection or {@code Optional} column, {@code null} for any other column.
+         */
+        String innerType;
     }
 
     /**

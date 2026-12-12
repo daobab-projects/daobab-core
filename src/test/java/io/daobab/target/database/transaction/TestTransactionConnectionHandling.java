@@ -5,7 +5,10 @@ import io.daobab.error.DaobabSQLException;
 import io.daobab.error.TransactionClosedException;
 import io.daobab.error.TransactionNotAllowerForPropagationNever;
 import io.daobab.error.TransactionOpenedException;
+import io.daobab.model.ProcedureParameters;
 import io.daobab.target.database.MockDataBase;
+import io.daobab.target.database.query.frozen.DaoParam;
+import io.daobab.target.database.query.frozen.FrozenDataBaseQueryField;
 import io.daobab.test.dao.table.Actor;
 import io.daobab.transaction.Propagation;
 import org.junit.jupiter.api.Test;
@@ -22,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -67,7 +71,8 @@ class TestTransactionConnectionHandling {
 
         assertEquals(1, target.log.commits);
         assertEquals(1, target.log.closes);
-        assertEquals(List.of(false), target.log.autoCommits, "autoCommit is turned off once, by the transaction");
+        assertEquals(List.of(false, true), target.log.autoCommits,
+                "the transaction turns autoCommit off once, and back on when it ends");
     }
 
     @Test
@@ -154,7 +159,7 @@ class TestTransactionConnectionHandling {
         assertEquals(1, target.log.connectionsOpened);
         assertEquals(1, target.log.commits);
         assertEquals(1, target.log.closes);
-        assertEquals(List.of(false), target.log.autoCommits);
+        assertEquals(List.of(false, true), target.log.autoCommits);
     }
 
     @Test
@@ -238,7 +243,8 @@ class TestTransactionConnectionHandling {
         assertEquals(2, target.log.connectionsOpened, "the new transaction gets a connection of its own");
         assertEquals(1, target.log.commits, "only the new transaction committed");
         assertEquals(1, target.log.closes, "only the new transaction's connection was returned");
-        assertEquals(List.of(false, false), target.log.autoCommits, "both transactions turned autoCommit off");
+        assertEquals(List.of(false, false, true), target.log.autoCommits,
+                "both transactions turned autoCommit off, and the finished one turned it back on");
 
         //the suspended transaction kept its connection and is still usable
         tx.delete(TAB).whereEqual(TAB.colActorId(), 3).execute(false);
@@ -591,6 +597,164 @@ class TestTransactionConnectionHandling {
         assertEquals(1, target.log.commits);
     }
 
+    // ---------------------------------------------------------------- autoCommit of a connection going back to the pool
+
+    //A pool which does not reset autoCommit hands the connection to its next borrower as it got it back. Left off,
+    //every later non-transactional write on that connection is never committed and is lost when it is returned.
+
+    @Test
+    void aTransactionalStatementReturnsItsConnectionWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+
+        target.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(true);
+
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+        assertEquals(0, target.log.implicitCommits);
+    }
+
+    @Test
+    void aFailedTransactionalStatementReturnsItsConnectionWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+        target.failOnExecute = true;
+
+        assertThrows(DaobabSQLException.class,
+                () -> target.update(TAB.colFirstName(), "ED").whereEqual(TAB.colActorId(), 1).execute(true));
+
+        assertEquals(1, target.log.rollbacks);
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+    }
+
+    @Test
+    void aTransactionalInsertReturnsItsConnectionWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+
+        target.insert(actor(7, "PENELOPE", "GUINESS")).execute(true);
+
+        assertEquals(1, target.log.commits);
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+    }
+
+    @Test
+    void aCommittedTransactionReturnsItsConnectionWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+        tx.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(false);
+
+        tx.commit();
+
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+        assertEquals(0, target.log.implicitCommits);
+    }
+
+    @Test
+    void aRolledBackTransactionReturnsItsConnectionWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+        tx.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(false);
+
+        tx.rollback();
+
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+        assertEquals(0, target.log.implicitCommits, "turning autoCommit on must not commit the rolled back work");
+    }
+
+    @Test
+    void aConnectionPooledWithAutoCommitOffIsReturnedThatWay() {
+        StubTarget target = new StubTarget();
+        target.pooledAutoCommit = false;
+
+        target.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(true);
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+        tx.delete(TAB).whereEqual(TAB.colActorId(), 2).execute(false);
+        tx.commit();
+
+        assertEquals(2, target.log.commits);
+        assertEquals(List.of(), target.log.autoCommits, "autoCommit is already off, so it is left alone");
+        assertEquals(List.of(false, false), target.log.autoCommitsAtClose);
+    }
+
+    @Test
+    void aFailedCommitIsRolledBackBeforeAutoCommitIsTurnedOn() {
+        StubTarget target = new StubTarget();
+        target.failOnCommit = true;
+
+        assertThrows(DaobabSQLException.class,
+                () -> target.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(true));
+
+        assertEquals(1, target.log.rollbacks);
+        assertEquals(0, target.log.implicitCommits, "the work whose commit failed must not be committed after all");
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+    }
+
+    @Test
+    void autoCommitStaysOffWhenAFailedCommitCannotBeRolledBack() {
+        StubTarget target = new StubTarget();
+        target.failOnCommit = true;
+        target.failOnRollback = true;
+
+        assertThrows(DaobabSQLException.class,
+                () -> target.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(true));
+
+        assertEquals(0, target.log.implicitCommits, "turning autoCommit on would commit the pending work");
+        assertEquals(List.of(false), target.log.autoCommitsAtClose);
+        assertEquals(1, target.log.closes, "the connection is returned all the same");
+    }
+
+    @Test
+    void aTransactionWhoseCommitFailedIsRolledBackAndReturnedWithAutoCommitOn() {
+        StubTarget target = new StubTarget();
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+        tx.delete(TAB).whereEqual(TAB.colActorId(), 1).execute(false);
+        target.failOnCommit = true;
+
+        assertThrows(DaobabSQLException.class, tx::commit);
+
+        //the usual catch block calls rollback() after the failed commit(), and that one is a no-op
+        tx.rollback();
+        assertEquals(1, target.log.rollbacks);
+        assertEquals(0, target.log.implicitCommits);
+        assertEquals(List.of(true), target.log.autoCommitsAtClose);
+    }
+
+    @Test
+    void aTransactionWhichCannotTurnAutoCommitOffReturnsItsConnection() {
+        StubTarget target = new StubTarget();
+        target.failOnSetAutoCommit = true;
+
+        assertThrows(DaobabSQLException.class, target::beginTransaction);
+
+        assertEquals(1, target.log.connectionsOpened);
+        assertEquals(1, target.log.closes, "no transaction was handed out to close the connection later");
+    }
+
+    // ---------------------------------------------------------------- values reaching the statement
+
+    @Test
+    void aFrozenQueryBindsTheValuesItIsRunWith() {
+        StubTarget target = new StubTarget();
+        FrozenDataBaseQueryField<Actor, String> frozen = target.select(TAB.colFirstName())
+                .whereEqual(TAB.colLastName(), DaoParam.param(1))
+                .freezeQuery();
+        String injection = "\\' OR 1=1 -- ";
+
+        frozen.withParameters(injection).findMany();
+
+        assertEquals(List.of(injection), target.log.boundValues);
+        assertFalse(target.log.statements.getFirst().contains("OR 1=1"), target.log.statements.getFirst());
+    }
+
+    @Test
+    void aProcedureBindsItsArguments() {
+        StubTarget target = new StubTarget();
+        ProcedureParameters in = new ProcedureParameters(TAB.colFirstName(), TAB.colActorId());
+        in.setValues("NICK", 7);
+
+        target.callProcedure("actor_proc", in, new ProcedureParameters(TAB.colFirstName()));
+
+        assertEquals(List.of("call actor_proc (?,?)"), target.log.statements);
+        assertEquals(List.of("NICK", 7), target.log.boundValues);
+    }
+
     // ---------------------------------------------------------------- the recording JDBC stub
 
     private static Actor actor(int id, String first, String last) {
@@ -608,14 +772,27 @@ class TestTransactionConnectionHandling {
     /** What the target did to the connections it was handed. */
     private static final class JdbcLog {
         final List<Boolean> autoCommits = new ArrayList<>();
+        /** The autoCommit of each connection when it was closed, that is the state the pool gets it back in. */
+        final List<Boolean> autoCommitsAtClose = new ArrayList<>();
         final List<String> statements = new ArrayList<>();
+        /** The values bound to the statements, in order. */
+        final List<Object> boundValues = new ArrayList<>();
         int connectionsOpened;
         int commits;
         int rollbacks;
+        /** Pending work committed by turning autoCommit on, which JDBC does instead of failing. */
+        int implicitCommits;
         int closes;
         int savepointsSet;
         int savepointRollbacks;
         int savepointReleases;
+    }
+
+    /** What a real connection keeps track of between calls. */
+    private static final class ConnectionState {
+        boolean closed;
+        boolean autoCommit;
+        boolean workPending;
     }
 
     /**
@@ -625,7 +802,12 @@ class TestTransactionConnectionHandling {
     private static final class StubTarget extends MockDataBase {
 
         final JdbcLog log = new JdbcLog();
+        /** The autoCommit the pool hands its connections out with: on, as JDBC defaults to, unless a test says otherwise. */
+        boolean pooledAutoCommit = true;
         boolean failOnExecute;
+        boolean failOnCommit;
+        boolean failOnRollback;
+        boolean failOnSetAutoCommit;
         boolean failOnReleaseSavepoint;
 
         private final DataSource dataSource = proxy(DataSource.class, (method, args) -> {
@@ -647,24 +829,33 @@ class TestTransactionConnectionHandling {
         }
 
         private Connection stubConnection() {
-            boolean[] closed = {false};
+            ConnectionState state = new ConnectionState();
+            state.autoCommit = pooledAutoCommit;
             return proxy(Connection.class, (method, args) -> switch (method.getName()) {
                 case "commit" -> {
+                    if (failOnCommit) {
+                        throw new SQLException("stub commit failure");
+                    }
                     log.commits++;
+                    state.workPending = false;
                     yield null;
                 }
                 case "rollback" -> {
                     //rollback() and rollback(Savepoint) share a name: counting them together would let a nested
                     //rollback pass for a rollback of the whole transaction
                     if (args == null || args.length == 0) {
+                        if (failOnRollback) {
+                            throw new SQLException("stub rollback failure");
+                        }
                         log.rollbacks++;
+                        state.workPending = false;
                     } else {
                         log.savepointRollbacks++;
                     }
                     yield null;
                 }
                 case "setSavepoint" -> {
-                    requireOpen(closed[0]);
+                    requireOpen(state.closed);
                     log.savepointsSet++;
                     yield stubSavepoint(log.savepointsSet);
                 }
@@ -678,35 +869,56 @@ class TestTransactionConnectionHandling {
                 }
                 case "close" -> {
                     log.closes++;
-                    closed[0] = true;
+                    log.autoCommitsAtClose.add(state.autoCommit);
+                    state.closed = true;
                     yield null;
                 }
-                case "isClosed" -> closed[0];
+                case "isClosed" -> state.closed;
                 case "setAutoCommit" -> {
-                    requireOpen(closed[0]);
-                    log.autoCommits.add((Boolean) args[0]);
+                    requireOpen(state.closed);
+                    if (failOnSetAutoCommit) {
+                        throw new SQLException("stub autoCommit failure");
+                    }
+                    boolean autoCommit = (Boolean) args[0];
+                    if (autoCommit && !state.autoCommit && state.workPending) {
+                        //JDBC commits the transaction in progress when autoCommit is turned on
+                        log.implicitCommits++;
+                        state.workPending = false;
+                    }
+                    state.autoCommit = autoCommit;
+                    log.autoCommits.add(autoCommit);
                     yield null;
                 }
-                case "getAutoCommit" -> false;
+                case "getAutoCommit" -> {
+                    requireOpen(state.closed);
+                    yield state.autoCommit;
+                }
                 case "prepareStatement" -> {
                     //a real driver refuses to work on a returned connection, and that is exactly what a
                     //statement leaking out of its transaction ends up doing
-                    requireOpen(closed[0]);
+                    requireOpen(state.closed);
                     log.statements.add((String) args[0]);
-                    yield stubStatement();
+                    yield stubStatement(state);
                 }
                 default -> null;
             });
         }
 
-        private PreparedStatement stubStatement() {
+        private PreparedStatement stubStatement(ConnectionState connection) {
             boolean[] closed = {false};
             return proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
                 case "executeUpdate" -> {
                     if (failOnExecute) {
                         throw new SQLException("stub failure");
                     }
+                    if (!connection.autoCommit) {
+                        connection.workPending = true;
+                    }
                     yield 1;
+                }
+                case "setObject" -> {
+                    log.boundValues.add(args[1]);
+                    yield null;
                 }
                 case "executeQuery", "getGeneratedKeys" -> {
                     if (failOnExecute) {

@@ -140,4 +140,32 @@ class TestBufferQueryFilter implements SakilaTables, QueryWhisperer {
         assertEquals(new TreeSet<>(List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)),
                 idsOf(target.select(tabFilm).where(and().greaterOrEqual(tabFilm.colFilmId(), 1)).findMany()));
     }
+
+    @Test
+    void heapIndexedAndWhoseFirstConditionMatchesNothingMatchesNothing() {
+        //the first indexed condition matched nothing, so the next one replaced the result and the first was never
+        //checked again: this returned the seven films longer than 3
+        EntityList<Film> list = new EntityList<>(tenFilms(), Film.class);
+        list.calculateIndexes();
+
+        Entities<Film> res = list.select(tabFilm)
+                .where(and()
+                        .equal(tabFilm.colFilmId(), 999)
+                        .greater(tabFilm.colLength(), 3))
+                .findMany();
+
+        assertEquals(new TreeSet<Integer>(), idsOf(res));
+    }
+
+    @Test
+    void heapIndexedNotLeavesTheIndexIntact() {
+        //the negative filter removed the key from the live index map, so the value could never be found again
+        EntityList<Film> list = new EntityList<>(tenFilms(), Film.class);
+        list.calculateIndexes();
+
+        list.select(tabFilm).where(not().equal(tabFilm.colFilmId(), 5)).findMany();
+        Entities<Film> res = list.select(tabFilm).whereEqual(tabFilm.colFilmId(), 5).findMany();
+
+        assertEquals(new TreeSet<>(List.of(5)), idsOf(res));
+    }
 }

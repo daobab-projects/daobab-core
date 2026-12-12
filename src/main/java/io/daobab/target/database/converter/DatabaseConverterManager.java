@@ -1,5 +1,6 @@
 package io.daobab.target.database.converter;
 
+import io.daobab.error.DaobabException;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.PrimaryKey;
@@ -10,7 +11,6 @@ import io.daobab.target.database.converter.enums.StringBasedEnum;
 import io.daobab.target.database.converter.standard.*;
 import io.daobab.target.database.converter.type.DatabaseTypeConverter;
 
-import java.lang.reflect.InvocationTargetException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URI;
@@ -62,7 +62,7 @@ public class DatabaseConverterManager {
         registerTypeConverter(Instant.class, new StandardTypeConverterInstant(target));
         registerTypeConverter(LocalTime.class, new StandardTypeConverterLocalTime(target));
         registerTypeConverter(URL.class, new StandardTypeConverterURL());
-        registerTypeConverter(UUID.class, new StandardTypeConverterUUID());
+        registerTypeConverter(UUID.class, new StandardTypeConverterUUID(target));
         registerTypeConverter(URI.class, new StandardTypeConverterURI());
         registerTypeConverter(Locale.class, new StandardTypeConverterLocale());
         registerTypeConverter(Character.class, new StandardTypeConverterCharacter());
@@ -93,17 +93,12 @@ public class DatabaseConverterManager {
     public Optional<DatabaseTypeConverter<?, ?>> getConverter(Column<?, ?, ?> column) {
         return cache.computeIfAbsent(target.getEntityName(column.entityClass()) + column.getFieldName(), tableColumn -> {
 
-            if (column.getColumnTypeConverter() != null) {
-                try {
-                    return Optional.of(column.getColumnTypeConverter().getDeclaredConstructor()
-                            .newInstance());
-                } catch (InstantiationException | IllegalAccessException | InvocationTargetException |
-                         NoSuchMethodException e) {
-                    throw new RuntimeException(e);
-                }
-            }
-
             DatabaseTypeConverter<?, ?> rv = columnConverters.get(tableColumn);
+            // a converter set at runtime (setColumnConverter) overrides the one the column declares
+            // (@DaobabColumn(typeConverterClass)) - also after the cache got cleared by registerTypeConverter()
+            if (rv == null && column.getColumnTypeConverter() != null) {
+                return Optional.of(instantiateColumnConverter(column));
+            }
             if (rv == null) {
                 if (column.getColumnName() == null) {
                     if (List.class.isAssignableFrom(column.getFieldClass())) {
@@ -143,14 +138,26 @@ public class DatabaseConverterManager {
 
     public <F> DatabaseConverterManager setColumnConverter(Column<?, F, ?> column, DatabaseTypeConverter<F, ?> typeConverter) {
         String key = target.getEntityName(column.entityClass()) + column.getFieldName();
-        // ConcurrentHashMap does not accept null values - a null converter means "no column override".
+        // ConcurrentHashMap does not accept null values - a null converter means "no column override",
+        // so the column falls back to the automatically resolved converter on its next lookup.
         if (typeConverter == null) {
             columnConverters.remove(key);
+            cache.remove(key);
         } else {
             columnConverters.put(key, typeConverter);
+            cache.put(key, Optional.of(typeConverter));
         }
-        cache.put(key, Optional.ofNullable(typeConverter));
         return this;
+    }
+
+    private static DatabaseTypeConverter<?, ?> instantiateColumnConverter(Column<?, ?, ?> column) {
+        Class<?> converterClass = column.getColumnTypeConverter();
+        try {
+            return (DatabaseTypeConverter<?, ?>) converterClass.getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new DaobabException("Cannot instantiate the type converter " + converterClass.getName()
+                    + " of column " + column.getFieldName() + " - it needs an accessible no-argument constructor", e);
+        }
     }
 
     public <F> DatabaseConverterManager registerTypeConverter(Class<?> type, DatabaseTypeConverter<F, ?> typeConverter) {

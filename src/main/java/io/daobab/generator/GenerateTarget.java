@@ -139,16 +139,16 @@ public class GenerateTarget {
         } else if (language == TemplateLanguage.KOTLIN) {
             for (GenerateTable gc : getTableList()) {
                 String tableNameCamel = GenerateFormatter.toCamelCase(gc.getTableName());
-                String tableNameCamelStartLower = GenerateFormatter.toCamelCaseStartLower(gc.getTableName());
+                String entityName = gc.getEntityCamelName(language);
                 sb.append(TableDescriptionGenerator.getTableDescription(gc))
                         .append("\t")
                         .append("val ")
                         .append(gc.isView() ? "view" : "tab")
                         .append(tableNameCamel)
                         .append(": ")
-                        .append(tableNameCamel)
+                        .append(entityName)
                         .append(" = ")
-                        .append(tableNameCamel)
+                        .append(entityName)
                         .append("()");
             }
             sb.append("\n");

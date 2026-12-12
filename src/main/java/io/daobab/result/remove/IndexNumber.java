@@ -13,6 +13,10 @@ import java.util.*;
  */
 public class IndexNumber<E extends Entity, F extends Number> extends Index<E, F> {
 
+    //the ranges are taken with the map's own ordering (tailMap/headMap): comparing the key's longValue() with the
+    //first and last keys truncated a decimal, so a key between the last key and the next integer (4.995 above a
+    //maximum of 4.99) passed the guard and made subMap throw an IllegalArgumentException
+
 
     protected IndexNumber(Column<E, ?, RelatedTo> indexedColumn, Map<F, List<E>> oneToManySubMap, List<E> nullValuesAsPK) {
         super(indexedColumn, oneToManySubMap, nullValuesAsPK);
@@ -36,19 +40,19 @@ public class IndexNumber<E extends Entity, F extends Number> extends Index<E, F>
                 return toPkList(subManyMap, new LinkedList<>());
             }
             case GT: {
-                subManyMap = (lastKeyInMap == null || fieldEntitiesMap.isEmpty() || key.longValue() > lastKeyInMap.longValue()) ? new TreeMap<>() : fieldEntitiesMap.subMap(key, false, lastKeyInMap, true);
+                subManyMap = fieldEntitiesMap.tailMap(key, false);
                 return toPkList(subManyMap, new LinkedList<>());
             }
             case GTEQ: {
-                subManyMap = (lastKeyInMap == null || fieldEntitiesMap.isEmpty() || key.longValue() > lastKeyInMap.longValue()) ? new TreeMap<>() : fieldEntitiesMap.subMap(key, true, lastKeyInMap, true);
+                subManyMap = fieldEntitiesMap.tailMap(key, true);
                 return toPkList(subManyMap, new LinkedList<>());
             }
             case LT: {
-                subManyMap = (firstKeyInMap == null || fieldEntitiesMap.isEmpty() || key.longValue() < firstKeyInMap.longValue()) ? new TreeMap<>() : fieldEntitiesMap.subMap(firstKeyInMap, true, key, false);
+                subManyMap = fieldEntitiesMap.headMap(key, false);
                 return toPkList(subManyMap, new LinkedList<>());
             }
             case LTEQ: {
-                subManyMap = (firstKeyInMap == null || fieldEntitiesMap.isEmpty() || key.longValue() < firstKeyInMap.longValue()) ? new TreeMap<>() : fieldEntitiesMap.subMap(firstKeyInMap, true, key, true);
+                subManyMap = fieldEntitiesMap.headMap(key, true);
                 return toPkList(subManyMap, new LinkedList<>());
             }
             case IS_NULL: {
@@ -76,19 +80,19 @@ public class IndexNumber<E extends Entity, F extends Number> extends Index<E, F>
                 return toPkList2(subManyMap, new LinkedList<>());
             }
             case GT: {
-                subManyMap = (lastKeyInMap == null || fieldPkMap.isEmpty() || key.longValue() > lastKeyInMap.longValue()) ? new TreeMap<>() : fieldPkMap.subMap(key, false, lastKeyInMap, true);
+                subManyMap = fieldPkMap.tailMap(key, false);
                 return toPkList2(subManyMap, new LinkedList<>());
             }
             case GTEQ: {
-                subManyMap = (lastKeyInMap == null || fieldPkMap.isEmpty() || key.longValue() > lastKeyInMap.longValue()) ? new TreeMap<>() : fieldPkMap.subMap(key, true, lastKeyInMap, true);
+                subManyMap = fieldPkMap.tailMap(key, true);
                 return toPkList2(subManyMap, new LinkedList<>());
             }
             case LT: {
-                subManyMap = (firstKeyInMap == null || fieldPkMap.isEmpty() || key.longValue() < firstKeyInMap.longValue()) ? new TreeMap<>() : fieldPkMap.subMap(firstKeyInMap, true, key, false);
+                subManyMap = fieldPkMap.headMap(key, false);
                 return toPkList2(subManyMap, new LinkedList<>());
             }
             case LTEQ: {
-                subManyMap = (firstKeyInMap == null || fieldPkMap.isEmpty() || key.longValue() < firstKeyInMap.longValue()) ? new TreeMap<>() : fieldPkMap.subMap(firstKeyInMap, true, key, true);
+                subManyMap = fieldPkMap.headMap(key, true);
                 return toPkList2(subManyMap, new LinkedList<>());
             }
             case IS_NULL: {

@@ -198,7 +198,8 @@ public class Plate extends HashMap<String, Map<String, Object>> implements JsonP
         EntityBuilder<E> builder = EntityCreator.builder(entityClass);
 
         for (TableColumn column : builder.getEntityColumns()) {
-            builder.addRelatedValue(column.getColumn(), (RelatedTo) getValue(column.getColumn()));
+            //the cell holds the column value itself, not an entity to read it from
+            builder.add(column.getColumn(), getValue(column.getColumn()));
         }
         return builder.build();
     }

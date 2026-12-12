@@ -8,8 +8,10 @@ import io.daobab.model.TableColumn;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import static io.daobab.generator.template.TemplateLanguage.JAVA;
@@ -258,8 +260,9 @@ public class GenerateTable {
             sb.append(format(".scale(%s)", generatedColumnInTable.getDecimalDigits()));
         }
 
-        if ("yes".equalsIgnoreCase(generatedColumnInTable.getNullable())) {
-            sb.append(".nullable()");
+        //JDBC NULLABLE: 0 - no nulls, 1 - nullable, 2 - unknown (a nullable() marker does not exist on TableColumn)
+        if ("0".equals(generatedColumnInTable.getNullable())) {
+            sb.append(".notNull()");
         }
         return sb;
     }
@@ -282,7 +285,10 @@ public class GenerateTable {
                 .add(GenKeys.TABLE_NAME, getEntityCamelName(language))
                 .add(GenKeys.PK_TYPE_IMPORT, pkType)
                 .add(GenKeys.TYPE_IMPORTS, getPkTypeSimpleName(language, pk))
-                .add(GenKeys.INTERFACE_NAME, pk.getFinalFieldNameShortOrLong(tableName))
+                //the type is qualified where it would resolve to the DTO of the same name (table ORDER_STATUS with
+                //the key ORDER_STATUS), as in the implements clause; the accessor is the simple col<Name>() anyway
+                .add(GenKeys.INTERFACE_NAME, pk.getFinalFieldNameShortOrLong(getCamelTableName()))
+                .add(GenKeys.PK_COLUMN_METHOD, pk.getFinalFieldName())
                 .replaceAll(TemplateProvider.getTemplate(language, PK_COL_METHOD));
     }
 
@@ -302,7 +308,42 @@ public class GenerateTable {
         return new Replacer()
                 .add(GenKeys.TABLE_NAME, getEntityCamelName(language))
                 .add(GenKeys.COMPOSITE_KEY_METHOD, compositeKeyName)
-                .replaceAll(TemplateProvider.getTemplate(language, COMPOSITE_PK_KEY_METHOD));
+                .replaceAll(TemplateProvider.getTemplate(language, COMPOSITE_PK_KEY_METHOD))
+                + getCompositeKeyEquality(language);
+    }
+
+    /**
+     * {@code equals}/{@code hashCode} on the whole composite key - the counterpart of a single key's equality on
+     * {@code getId()}, and the same pair the annotation processor emits for a composite key entity.
+     */
+    String getCompositeKeyEquality(TemplateLanguage language) {
+        String entityName = getEntityCamelName(language);
+        List<String> getters = getPrimaryKeys().stream().map(pk -> "get" + pk.getFinalFieldName() + "()").toList();
+        StringBuilder sb = new StringBuilder();
+        if (language == KOTLIN) {
+            sb.append("\n\n\toverride fun hashCode() = java.util.Objects.hash(").append(String.join(", ", getters)).append(")");
+            sb.append("\n\n\toverride fun equals(other: Any?): Boolean {");
+            sb.append("\n\t\tif (this === other) return true");
+            sb.append("\n\t\tif (other == null || javaClass != other.javaClass) return false");
+            sb.append("\n\t\tother as ").append(entityName);
+            sb.append("\n\t\treturn ").append(getters.stream().map(g -> g + " == other." + g).collect(Collectors.joining(" && ")));
+            sb.append("\n\t}");
+            return sb.toString();
+        }
+        sb.append("\n\n\t@Override");
+        sb.append("\n\tpublic int hashCode() {");
+        sb.append("\n\t\treturn java.util.Objects.hash(").append(String.join(", ", getters)).append(");");
+        sb.append("\n\t}");
+        sb.append("\n\n\t@Override");
+        sb.append("\n\tpublic boolean equals(Object obj) {");
+        sb.append("\n\t\tif (this == obj) return true;");
+        sb.append("\n\t\tif (obj == null) return false;");
+        sb.append("\n\t\tif (getClass() != obj.getClass()) return false;");
+        sb.append("\n\t\t").append(entityName).append(" other = (").append(entityName).append(") obj;");
+        sb.append("\n\t\treturn ").append(getters.stream().map(g -> "java.util.Objects.equals(" + g + ", other." + g + ")")
+                .collect(Collectors.joining("\n\t\t\t\t&& "))).append(";");
+        sb.append("\n\t}");
+        return sb.toString();
     }
 
     /** The composite-key columns method (empty when there is no primary key). */
@@ -481,13 +522,17 @@ public class GenerateTable {
     }
 
 
-    /** The distinct column value types needing an import (excluding {@code java.lang} and {@code byte[]}). */
+    /**
+     * The distinct column value types needing an import (excluding {@code java.lang} and {@code byte[]}), sorted
+     * by class name: a {@code Class} hashes by identity, so a hash set gave the imports a different order on every
+     * run and the generated sources changed with no schema change.
+     */
     public Set<Class> getColumnTypes() {
         return columnList.stream()
                 .map(GenerateColumn::getFieldClass)
                 .filter(c -> !c.getName().startsWith("java.lang"))
                 .filter(c -> !c.equals(byte[].class))
-                .collect(Collectors.toSet());
+                .collect(Collectors.toCollection(() -> new TreeSet<Class>(Comparator.comparing(Class::getName))));
     }
 
     /** The {@code import} statements for the column value types. */

@@ -67,15 +67,17 @@ public class StandardTypeConverterPrimaryKeyEntity<F, E extends Entity & Primary
     }
 
     /** Writes only the key value, delegating to the underlying primary-key converter. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
     @Override
     public String convertWritingTarget(E to) {
-        return pkTypeConverter.convertWritingTarget(to);
+        return to == null ? null : ((DatabaseTypeConverter) pkTypeConverter).convertWritingTarget(to.getId());
     }
 
     /** Binds only the key value, delegating to the underlying primary-key converter. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
     @Override
     public Object convertWritingParameter(E to) {
-        return pkTypeConverter.convertWritingParameter(to);
+        return to == null ? null : ((DatabaseTypeConverter) pkTypeConverter).convertWritingParameter(to.getId());
     }
 
 

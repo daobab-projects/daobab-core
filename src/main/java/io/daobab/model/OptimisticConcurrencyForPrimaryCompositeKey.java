@@ -4,7 +4,6 @@ import io.daobab.error.DaobabException;
 import io.daobab.error.MandatoryEntity;
 import io.daobab.error.MandatoryTargetException;
 import io.daobab.parser.ParserGeneral;
-import io.daobab.statement.where.WhereAnd;
 import io.daobab.target.database.QueryTarget;
 
 import java.math.BigDecimal;
@@ -13,9 +12,10 @@ import java.util.Date;
 
 /**
  * Optimistic concurrency for an entity with a {@link PrimaryCompositeKey} - the composite-key counterpart of
- * {@link OptimisticConcurrencyForPrimaryKey}. {@link #handleOCC} verifies no newer version of the row exists and
- * bumps the {@link #getOCCColumn() version column}. The {@code PrimaryCompositeKey.update} methods call it
- * automatically when the entity implements this interface.
+ * {@link OptimisticConcurrencyForPrimaryKey}. {@link #handleOCC} bumps the {@link #getOCCColumn() version column}
+ * of the entity. The {@code PrimaryCompositeKey.update} methods call it automatically when the entity implements this
+ * interface, and they put the version the entity was loaded with into the WHERE of the update: an update which
+ * changes no row fails with a concurrency error, as the row was changed (or deleted) since the entity was loaded.
  *
  * @param <E> the entity type (a {@link PrimaryCompositeKey})
  * @param <F> the version column type
@@ -27,22 +27,18 @@ import java.util.Date;
 public interface OptimisticConcurrencyForPrimaryCompositeKey<E extends PrimaryCompositeKey<E, K>, F, R extends RelatedTo, K extends Composite> extends OptimisticConcurrencyIndicator<E>, ParserGeneral {
 
     /**
-     * Verifies no newer version of the row exists and bumps the version column, returning the entity with the
-     * new version set.
+     * Returns the entity with the next version set. Nothing is read from the database: a concurrent change is
+     * detected by the update itself, which requires the version the entity was loaded with.
      *
-     * @throws DaobabException on a concurrency conflict, or when the version column is neither a number nor a date
+     * @throws DaobabException when the version column is neither a number nor a date
      */
     @Override
     default E handleOCC(QueryTarget target, E entityToUpdate) {
         if (target == null) throw new MandatoryTargetException();
         if (entityToUpdate == null) throw new MandatoryEntity();
-        Object dbval = entityToUpdate.findRelatedOne(target, entityToUpdate, new WhereAnd().greater(getOCCColumn(), (R) entityToUpdate));
-
-        if (dbval != null) throw new DaobabException("Optimistic Concurrency Error");
-
-        //dbval is null by the check above, so reading the version off it threw AttemptToReadFromNullEntityException
-        //every single time - the version has to be read from the row, the way the single column key does it
-        F cellval = entityToUpdate.findRelatedOne(target, getOCCColumn());
+        //the version the entity was loaded with: the update requires it in its WHERE, so the selects which checked
+        //for a newer version and read the current one (leaving a window before the update) are not needed
+        F cellval = getOCCColumn().getValue((R) entityToUpdate);
 
         Object val;
 

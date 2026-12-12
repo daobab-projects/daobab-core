@@ -11,7 +11,12 @@ import io.daobab.result.IndexedFilterResult;
 import io.daobab.result.predicate.AlwaysTrue;
 import io.daobab.result.predicate.GeneralBitFieldWhereAnd;
 import io.daobab.result.predicate.GeneralBitFieldWhereOr;
+import io.daobab.statement.condition.Limit;
 import io.daobab.statement.condition.Operator;
+import io.daobab.statement.condition.Order;
+import io.daobab.statement.condition.base.OrderComparator;
+import io.daobab.statement.condition.base.OrderDirection;
+import io.daobab.statement.condition.base.OrderField;
 import io.daobab.statement.where.base.Where;
 import io.daobab.statement.where.base.WhereBase;
 import io.daobab.target.BaseTarget;
@@ -54,6 +59,14 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
     protected List<TableColumn> columns;
     protected BitBufferIndexBase[] indexRepository;
     protected boolean isIndexRepositoryEmpty = true;
+    /**
+     * An index holds the logical positions of the rows (0 .. size-1) as they were when it was built: a remove shifts
+     * every position after it, and an add appends a row the index does not know. The in-place updates
+     * ({@code BitIndex.addValue/removeValue}) were never implemented, so after either one a filter answered from an
+     * index returned the wrong rows. A change marks the indexes stale instead, and they are rebuilt from the rows
+     * before the next filtering (see {@link #indexesUsable()}).
+     */
+    protected boolean indexesStale = false;
     protected List<Integer> locations = new ArrayList<>();
     protected Deque<Integer> removed = new ArrayDeque<>();
     protected Map<Integer, HashMap<String, Object>> additionalParameters = new HashMap<>();
@@ -131,6 +144,37 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
         oldPages.clear(); //do not keep references
         pageMaxCapacity = newPageCapacity;
         pageMaxCapacityBytes = newPageMaxCapacityBytes;
+    }
+
+    /** Marks the indexes, if any, to be rebuilt before they are used again: called by every add and remove. */
+    protected void markIndexesStale() {
+        if (!isIndexRepositoryEmpty) {
+            indexesStale = true;
+        }
+    }
+
+    /** Every row, read back from the buffer, to rebuild the indexes from. */
+    protected abstract E get(int i);
+
+    /**
+     * Rebuilds stale indexes from the current rows. An empty buffer keeps them stale - there is nothing to index -
+     * so they are not used until a row is added and they can be rebuilt.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private boolean indexesUsable() {
+        if (indexesStale && !isEmpty()) {
+            List rows = new ArrayList<>(size());
+            for (int i = 0; i < size(); i++) {
+                rows.add(get(i));
+            }
+            for (int columnNo = 0; columnNo < indexRepository.length; columnNo++) {
+                if (indexRepository[columnNo] != null) {
+                    indexRepository[columnNo] = (BitBufferIndexBase) bitFieldRegistry.createIndex(columns.get(columnNo), rows).orElse(null);
+                }
+            }
+            indexesStale = false;
+        }
+        return !indexesStale;
     }
 
     protected Integer getNextFreeLocation() {
@@ -309,10 +353,11 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
                 for (int i = 0; i < size(); i++) {
 
                     if (generalPredicate.test(i)) {
-                        counter++;
-                        if (counter < offset) {
+                        //zero based: rows [offset, limit) are taken, limit being the end index (offset + row count)
+                        int index = counter++;
+                        if (index < offset) {
                             continue;
-                        } else if (counter > limit) {
+                        } else if (index >= limit) {
                             break;
                         }
                         rv.add(i);
@@ -321,10 +366,11 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
             } else {
                 for (int i : pointers) {
                     if (generalPredicate.test(i)) {
-                        counter++;
-                        if (counter < offset) {
+                        //zero based: rows [offset, limit) are taken, limit being the end index (offset + row count)
+                        int index = counter++;
+                        if (index < offset) {
                             continue;
-                        } else if (counter > limit) {
+                        } else if (index >= limit) {
                             break;
                         }
                         rv.add(i);
@@ -346,7 +392,69 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
                 }
             }
         }
-        return rv;
+        return query.getOrderBy() == null ? rv : orderAndLimit(rv, query);
+    }
+
+    /**
+     * Sorts the matched rows by the query's ORDER BY - with the rule the heap buffers use
+     * ({@link OrderComparator#compareAscending}) - and then cuts its LIMIT. Both used to be ignored: a non-heap buffer
+     * returned the rows in their insertion order, and an ordered query with a limit returned every matched row.
+     * Only the {@link Column}-based entries of the order are applied (see {@link Order#toOrderFieldList()}).
+     */
+    @SuppressWarnings("rawtypes")
+    private List<Integer> orderAndLimit(List<Integer> rows, Query<?, ?, ?> query) {
+        List<OrderField> orderFields = query.getOrderBy().toOrderFieldList();
+        int orderSize = orderFields.size();
+        if (orderSize > 0 && rows.size() > 1) {
+            int[] columnPositions = new int[orderSize];
+            int[] bufferPositions = new int[orderSize];
+            boolean[] ascending = new boolean[orderSize];
+            for (int k = 0; k < orderSize; k++) {
+                OrderField orderField = orderFields.get(k);
+                columnPositions[k] = getColumnIntoEntityPosition(orderField.getField());
+                bufferPositions[k] = columnsPositionsQueue[columnPositions[k]];
+                ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
+            }
+
+            //every value is read from the buffer once, not on each comparison
+            Object[][] keys = new Object[rows.size()][orderSize];
+            Integer[] order = new Integer[rows.size()];
+            for (int i = 0; i < rows.size(); i++) {
+                order[i] = i;
+                for (int k = 0; k < orderSize; k++) {
+                    keys[i][k] = getValueForColumnPosition(rows.get(i), columnPositions[k], bufferPositions[k]);
+                }
+            }
+            //a stable sort: rows equal by the order keep their insertion order, as in the heap buffers
+            Arrays.sort(order, (a, b) -> {
+                for (int k = 0; k < orderSize; k++) {
+                    int result = OrderComparator.compareAscending(keys[a][k], keys[b][k]);
+                    if (result != 0) {
+                        return ascending[k] ? result : -result;
+                    }
+                }
+                return 0;
+            });
+            List<Integer> sorted = new ArrayList<>(rows.size());
+            for (Integer position : order) {
+                sorted.add(rows.get(position));
+            }
+            rows = sorted;
+        }
+
+        Limit limit = query.getLimit();
+        if (limit == null) {
+            return rows;
+        }
+        //a limit of 0 means "no limit" (only an offset), as in EntityList.limit
+        int from = Math.min(limit.getOffset(), rows.size());
+        int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), rows.size()) : rows.size();
+        return new ArrayList<>(rows.subList(from, to));
+    }
+
+    /** The given pointers, or {@code null} - "all the rows" - when none are given (a query without a WHERE). */
+    private static Integer[] pointersOf(List<Integer> entitiesToHandle) {
+        return entitiesToHandle == null ? null : entitiesToHandle.toArray(new Integer[0]);
     }
 
     @SuppressWarnings({"rawtypes", "java:S3776", "java:S135"})
@@ -354,8 +462,8 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
     protected IndexedFilterResult filterByIndexes(List<Integer> entitiesToHandle, Where wrapper) {
 
         //if indexRepository is empty, don't even use the index logic
-        if (wrapper == null || isIndexRepositoryEmpty || !mayBeIndexed(wrapper)) {
-            return new IndexedFilterResult(entitiesToHandle.toArray(new Integer[0]), Collections.emptyList());
+        if (wrapper == null || isIndexRepositoryEmpty || !indexesUsable() || !mayBeIndexed(wrapper)) {
+            return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
         }
 
         if (wrapper.getCounter() == 2 && wrapper.getKeyForPointer(1) != null) {
@@ -363,7 +471,7 @@ public abstract class NonHeapBuffer<E> extends BaseTarget implements BufferQuery
 
             BitBufferIndexBase index = indexRepository[getColumnIntoEntityPosition(column1)];
             if (index == null) {
-                return new IndexedFilterResult(entitiesToHandle.toArray(new Integer[0]), Collections.emptyList());
+                return new IndexedFilterResult(pointersOf(entitiesToHandle), Collections.emptyList());
             }
             Operator operator1 = wrapper.getRelationForPointer(1);
             Object val1 = wrapper.getValueForPointer(1);

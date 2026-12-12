@@ -108,6 +108,59 @@ class TestDaobabEntityProcessor {
         }
     }
 
+    /**
+     * Column names the generated sources cannot use as they are get the generator's {@code Column} suffix: a
+     * primary key {@code id()} used to clash with {@code PrimaryKey.getId()}, a {@code builder} record component
+     * clashed with the DTO's static {@code builder()}, and a {@code Map} column interface shadowed {@code java.util.Map}. Quoted
+     * identifiers (the usual way to map a reserved word) are escaped in the generated string literals.
+     */
+    @Test
+    void reservedColumnNamesAndQuotedIdentifiersCompile() throws Exception {
+        String definition = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabColumn;
+                import io.daobab.annotation.DaobabTable;
+
+                @DaobabTable(tableName = "\\"ORDER\\"")
+                public interface OrderDef {
+
+                    @DaobabColumn(primaryKey = true)
+                    Long id();
+
+                    String builder();
+
+                    String map();
+
+                    @DaobabColumn(name = "\\"GROUP\\"")
+                    String grp();
+                }
+                """;
+        CompilationResult result = compile(List.of("apttest/OrderDef.java"), List.of(definition));
+
+        assertTrue(result.success(), "compilation failed: " + result.diagnostics());
+        assertTrue(Files.exists(result.sourcesDir().resolve("apttest/column/IdColumn.java")));
+        assertTrue(Files.exists(result.sourcesDir().resolve("apttest/column/BuilderColumn.java")));
+        assertTrue(Files.exists(result.sourcesDir().resolve("apttest/column/MapColumn.java")));
+
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[]{result.classesDir().toUri().toURL()}, Entity.class.getClassLoader())) {
+
+            Class<?> orderClass = loader.loadClass("apttest.OrderEntity");
+            assertEquals("\"ORDER\"", orderClass.getAnnotation(TableInformation.class).name());
+
+            Object order = orderClass.getConstructor().newInstance();
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            PrimaryKey pk = (PrimaryKey) ((PrimaryKey) order).setId(5L);
+            assertEquals(5L, pk.getId());
+            //the database column keeps its name, only the Java name changes
+            assertEquals("ID", pk.colID().getColumnName());
+
+            Column<?, ?, ?> group = (Column<?, ?, ?>) orderClass.getMethod("colGrp").invoke(order);
+            assertEquals("\"GROUP\"", group.getColumnName());
+        }
+    }
+
     @Test
     void generatesWorkingEntity() throws Exception {
         CompilationResult result = compile(List.of("apttest/BookDef.java"), List.of(BOOK_DEFINITION));
@@ -739,6 +792,229 @@ class TestDaobabEntityProcessor {
             built.getClass().getMethod("bookId", Integer.class).invoke(built, 7);
             Object builtDto = built.getClass().getMethod("build").invoke(built);
             assertEquals(dto, builtDto); //DTO equality is on the primary key
+        }
+    }
+
+    /**
+     * A collection column used to compile and then fail at runtime, the column being created without its element
+     * type ("Collections, Arrays and Optionals have to provide innerTypeClass").
+     */
+    @Test
+    void aCollectionColumnIsCreatedWithItsElementType() throws Exception {
+        String definition = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabColumn;
+                import io.daobab.annotation.DaobabTable;
+                import java.util.List;
+
+                @DaobabTable(tableName = "POST")
+                public interface PostDef {
+
+                    @DaobabColumn(primaryKey = true)
+                    Integer postId();
+
+                    List<String> tags();
+                }
+                """;
+        CompilationResult result = compile(List.of("apttest/PostDef.java"), List.of(definition));
+        assertTrue(result.success(), "compilation failed: " + result.diagnostics());
+
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[]{result.classesDir().toUri().toURL()}, Entity.class.getClassLoader())) {
+
+            Object post = loader.loadClass("apttest.PostEntity").getConstructor().newInstance();
+            Column<?, ?, ?> tags = (Column<?, ?, ?>) post.getClass().getMethod("colTags").invoke(post);
+            assertEquals(List.class, tags.getFieldClass());
+            assertEquals(2, ((Table<?>) post).columns().size());
+        }
+    }
+
+    @Test
+    void aCollectionColumnWithoutAnElementTypeFailsCompilation() throws Exception {
+        String definition = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabColumn;
+                import io.daobab.annotation.DaobabTable;
+                import java.util.List;
+
+                @DaobabTable(tableName = "POST")
+                public interface PostDef {
+
+                    @DaobabColumn(primaryKey = true)
+                    Integer postId();
+
+                    List<?> tags();
+                }
+                """;
+        CompilationResult result = compile(List.of("apttest/PostDef.java"), List.of(definition));
+
+        assertFalse(result.success());
+        assertTrue(result.diagnostics().contains("has to declare a concrete element type"),
+                "unexpected diagnostics: " + result.diagnostics());
+    }
+
+    /**
+     * The columns of a super interface (here a shared audit base) used to be left out without a word.
+     */
+    @Test
+    void inheritedColumnsArePartOfTheEntity() throws Exception {
+        String audit = """
+                package apttest;
+
+                import java.sql.Timestamp;
+
+                public interface AuditDef {
+
+                    Timestamp createdAt();
+                }
+                """;
+        String invoice = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabColumn;
+                import io.daobab.annotation.DaobabTable;
+
+                @DaobabTable(tableName = "INVOICE")
+                public interface InvoiceDef extends AuditDef {
+
+                    @DaobabColumn(primaryKey = true)
+                    Integer invoiceId();
+                }
+                """;
+        CompilationResult result = compile(List.of("apttest/AuditDef.java", "apttest/InvoiceDef.java"), List.of(audit, invoice));
+        assertTrue(result.success(), "compilation failed: " + result.diagnostics());
+
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[]{result.classesDir().toUri().toURL()}, Entity.class.getClassLoader())) {
+
+            Class<?> invoiceClass = loader.loadClass("apttest.InvoiceEntity");
+            Object entity = invoiceClass.getConstructor().newInstance();
+            Column<?, ?, ?> createdAt = (Column<?, ?, ?>) invoiceClass.getMethod("colCreatedAt").invoke(entity);
+            assertEquals("CREATED_AT", createdAt.getColumnName());
+
+            //the inherited columns come first, in the DTO as well
+            assertEquals(List.of("createdAt", "invoiceId"),
+                    Arrays.stream(loader.loadClass("apttest.Invoice").getRecordComponents()).map(RecordComponent::getName).toList());
+        }
+    }
+
+    /**
+     * An existing column interface is reused as it is, so a converter declared on the column cannot be wired in:
+     * that is now reported instead of being dropped silently, and a second definition declaring the same converter
+     * is no longer told the shared column was "generated with none".
+     */
+    @Test
+    void aConverterOnAReusedExistingColumnIsReported() throws Exception {
+        String existingColumn = """
+                package apttest.column;
+
+                import io.daobab.creation.DaobabCache;
+                import io.daobab.model.*;
+
+                public interface Amount<E extends Entity> extends RelatedTo<E>, MapHandler<E> {
+
+                    default Integer getAmount() {
+                        return readParam("Amount");
+                    }
+
+                    default E setAmount(Integer val) {
+                        return storeParam("Amount", val);
+                    }
+
+                    @SuppressWarnings({"rawtypes", "unchecked"})
+                    default Column<E, Integer, Amount> colAmount() {
+                        return DaobabCache.getColumn("Amount", "AMOUNT", (Table<?>) this, Integer.class);
+                    }
+                }
+                """;
+        String priceDef = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabColumn;
+                import io.daobab.annotation.DaobabTable;
+
+                @DaobabTable(tableName = "PRICE")
+                public interface PriceDef {
+                    @DaobabColumn(primaryKey = true)
+                    Integer priceId();
+
+                    @DaobabColumn(typeConverterClass = DoublingIntConverter.class)
+                    Integer amount();
+                }
+                """;
+        String taxDef = priceDef.replace("PRICE", "TAX").replace("PriceDef", "TaxDef").replace("priceId", "taxId");
+
+        CompilationResult result = compile(
+                List.of("apttest/column/Amount.java", "apttest/DoublingIntConverter.java", "apttest/PriceDef.java", "apttest/TaxDef.java"),
+                List.of(existingColumn, INT_CONVERTER, priceDef, taxDef));
+
+        assertTrue(result.success(), "compilation failed: " + result.diagnostics());
+        assertTrue(result.diagnostics().contains("reuses the existing interface apttest.column.Amount"),
+                "expected a warning: " + result.diagnostics());
+        assertFalse(result.diagnostics().contains("generated with none"), result.diagnostics());
+    }
+
+    /**
+     * Two entities of the same simple name used to give a Tables interface with an ambiguous import and a duplicate
+     * field, which did not compile; now the clash is reported on the annotation.
+     */
+    @Test
+    void aDatabaseGatheringTwoEntitiesNamedAlikeFails() throws Exception {
+        String first = BOOK_DEFINITION.replace("package apttest;", "package apttest.a;");
+        String second = BOOK_DEFINITION.replace("package apttest;", "package apttest.b;");
+        String config = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabDataBase;
+
+                @DaobabDataBase(name = "Library", tables = {apttest.a.BookDef.class, apttest.b.BookDef.class})
+                public interface LibraryConfig {
+                }
+                """;
+
+        CompilationResult result = compile(
+                List.of("apttest/a/BookDef.java", "apttest/b/BookDef.java", "apttest/LibraryConfig.java"),
+                List.of(first, second, config));
+
+        assertFalse(result.success());
+        assertTrue(result.diagnostics().contains("gathers two entities named alike"),
+                "unexpected diagnostics: " + result.diagnostics());
+    }
+
+    /**
+     * A DTO named like a type its entity uses unqualified ({@code Map} of the entity's constructor) stays fully
+     * qualified in the entity, as in the generator; a record comparing a {@code byte[]} component by reference made
+     * two DTOs of the same row unequal.
+     */
+    @Test
+    void aDtoNamedMapCompilesAndAnArrayIsComparedByContent() throws Exception {
+        String definition = """
+                package apttest;
+
+                import io.daobab.annotation.DaobabTable;
+
+                @DaobabTable(tableName = "MAP", dtoPackage = "apttest.dto")
+                public interface MapDef {
+
+                    String label();
+
+                    byte[] payload();
+                }
+                """;
+        CompilationResult result = compile(List.of("apttest/MapDef.java"), List.of(definition));
+        assertTrue(result.success(), "compilation failed: " + result.diagnostics());
+
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[]{result.classesDir().toUri().toURL()}, Entity.class.getClassLoader())) {
+
+            Class<?> dtoClass = loader.loadClass("apttest.dto.Map");
+            Object first = dtoClass.getConstructors()[0].newInstance("a", new byte[]{1, 2});
+            Object second = dtoClass.getConstructors()[0].newInstance("a", new byte[]{1, 2});
+            assertEquals(first, second);
+            assertEquals(first.hashCode(), second.hashCode());
+            assertNotEquals(first, dtoClass.getConstructors()[0].newInstance("a", new byte[]{1, 3}));
         }
     }
 

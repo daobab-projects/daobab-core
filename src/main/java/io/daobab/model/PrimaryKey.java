@@ -1,7 +1,9 @@
 package io.daobab.model;
 
+import io.daobab.error.DaobabException;
 import io.daobab.query.base.QueryWhisperer;
 import io.daobab.statement.condition.SetFields;
+import io.daobab.statement.where.WhereAnd;
 import io.daobab.statement.where.base.Where;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.database.DataBaseTarget;
@@ -182,11 +184,43 @@ public interface PrimaryKey<E extends Entity, F, R extends RelatedTo> extends Re
         return new DataBaseQueryDelete<>(target, (E) this).whereEqual(colID(), getId()).execute(propagation) == 1;
     }
 
+    /**
+     * The WHERE of an update of this row: its id and, for an optimistic concurrency entity, also the version it was
+     * loaded with: an update made after another writer changed the row finds no row instead of overwriting the change.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private WhereAnd updateWhere() {
+        WhereAnd where = new WhereAnd().equal(colID(), getId());
+        if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
+            Column occColumn = occ.getOCCColumn();
+            Object loadedVersion = occColumn.getValue((RelatedTo) this);
+            if (loadedVersion == null) {
+                //a row without a version yet, which handleOCC gives the first one
+                where.isNull(occColumn);
+            } else {
+                where.equal(occColumn, loadedVersion);
+            }
+        }
+        return where;
+    }
+
+    /**
+     * Fails an optimistic concurrency update which changed no row: the row no longer carried the version the entity
+     * was loaded with (or was gone), so a concurrent change came first.
+     */
+    private void verifyOccUpdate(Integer updatedRows) {
+        if (this instanceof OptimisticConcurrencyForPrimaryKey && updatedRows != null && updatedRows == 0) {
+            throw new DaobabException("Optimistic Concurrency Error: the row was changed or deleted in the meantime");
+        }
+    }
+
     /** Updates the given columns of the row with this id (adding the OCC column when applicable). */
     @SuppressWarnings({"unchecked", "rawtypes", "Duplicates"})
     default E update(QueryTarget target, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
             boolean occColumnUpdated = false;
             for (Column<E, ?, ?> c : columnsToUpdate) {
@@ -204,15 +238,17 @@ public interface PrimaryKey<E extends Entity, F, R extends RelatedTo> extends Re
 
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate)).whereEqual(colID(), getId()).execute();
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate)).where(updateWhere()).execute());
+        return self;
     }
 
     /** Updates the given columns of the row with this id, with the given transaction propagation. */
     @SuppressWarnings({"unchecked", "rawtypes", "Duplicates"})
     default E update(QueryTarget target, Propagation propagation, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
 
             boolean occColumnUpdated = false;
@@ -231,42 +267,48 @@ public interface PrimaryKey<E extends Entity, F, R extends RelatedTo> extends Re
 
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate)).whereEqual(colID(), getId()).execute(propagation);
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate)).where(updateWhere()).execute(propagation));
+        return self;
     }
 
     /** Updates all the columns of the row with this id. */
     @SuppressWarnings({"unchecked", "rawtypes", "Duplicates"})
     default E update(QueryTarget target) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
         }
-        target.update(SetFields.setInfoColumns((RelatedTo) this, target.getColumnsForTable(this).toArray(new TableColumn[0])))
-                .whereEqual(colID(), getId())
-                .execute();
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setInfoColumns((RelatedTo) self, target.getColumnsForTable(this).toArray(new TableColumn[0])))
+                .where(updateWhere())
+                .execute());
+        return self;
     }
 
     /** Updates all the columns of the row with this id, within (or without) a transaction. */
     @SuppressWarnings({"unchecked", "rawtypes", "Duplicates"})
     default E update(OpenedTransactionDataBaseTarget target, boolean transaction) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
         }
-        target.update(SetFields.setValuesArray((E) this, target.getColumnsForTable(this).stream()
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, target.getColumnsForTable(this).stream()
                         .map(TableColumn::getColumn)
                         .toArray(Column[]::new)))
-                .whereEqual(colID(), getId())
-                .execute(transaction);
-        return (E) this;
+                .where(updateWhere())
+                .execute(transaction));
+        return self;
     }
 
 
     /** Updates the given columns of the row with this id, within (or without) a transaction. */
     @SuppressWarnings({"unchecked", "rawtypes", "Duplicates"})
     default E update(QueryTarget target, boolean transaction, Column<E, ?, ?>... columnsToUpdate) {
+        E self = (E) this;
         if (this instanceof OptimisticConcurrencyForPrimaryKey occ) {
-            occ.handleOCC(target, this);
+            //entities are immutable: handleOCC returns a new instance carrying the bumped version
+            self = (E) occ.handleOCC(target, this);
 
             boolean occColumnUpdated = false;
             for (Column<E, ?, ?> c : columnsToUpdate) {
@@ -284,10 +326,10 @@ public interface PrimaryKey<E extends Entity, F, R extends RelatedTo> extends Re
 
             }
         }
-        target.update(SetFields.setValuesArray((E) this, columnsToUpdate))
-                .whereEqual(colID(), getId())
-                .execute(transaction);
-        return (E) this;
+        verifyOccUpdate(target.update(SetFields.setValuesArray(self, columnsToUpdate))
+                .where(updateWhere())
+                .execute(transaction));
+        return self;
     }
 
     /** Loads the entity with the given id. */
@@ -305,7 +347,7 @@ public interface PrimaryKey<E extends Entity, F, R extends RelatedTo> extends Re
     /** The SQL {@code UPDATE} statement (all columns) for this entity, terminated with {@code ;} - not executed. */
     @SuppressWarnings("unchecked")
     default String getSqlUpdate(DataBaseTarget target) {
-        return target.update(SetFields.setValuesArray((E) this, (Column<E, ?, ?>) target.getColumnsForTable(this))).whereEqual(colID(), getId()) + ";";
+        return target.update(SetFields.setValuesArray((E) this, target.getColumnsForTable(this).stream().map(TableColumn::getColumn).toArray(Column[]::new))).whereEqual(colID(), getId()).getSQLQuery(target) + ";";
     }
 
     /** The SQL {@code UPDATE} statement (given columns) for this entity, terminated with {@code ;} - not executed. */
