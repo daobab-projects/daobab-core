@@ -5,6 +5,7 @@ import io.daobab.creation.EntityCreator;
 import io.daobab.creation.PlateCreator;
 import io.daobab.error.DaobabException;
 import io.daobab.error.DaobabSQLException;
+import io.daobab.dict.DictDatabaseType;
 import io.daobab.error.NoSequenceException;
 import io.daobab.internallogger.ILoggerBean;
 import io.daobab.model.*;
@@ -224,7 +225,7 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
         log.debug("Getting the sequence = {}", sequenceName);
         PreparedStatement stmt = null;
         try {
-            stmt = conn.prepareStatement("select " + sequenceName + ".nextval from dual");
+            stmt = conn.prepareStatement(sequenceNextValueSql(databaseProductName(conn), sequenceName));
             ResultSet rs = stmt.executeQuery();
             if (rs.next()) {
                 F rv = readCellEasy(rs, 1, fieldClazz);
@@ -237,6 +238,39 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
             throw new DaobabSQLException("Error during ID generation of ID by sentence name " + sequenceName, e);
         } finally {
             closeStatement(stmt, this);
+        }
+    }
+
+    /**
+     * The query reading the next value of a sequence, in the dialect of the database. It used to be the Oracle one
+     * for every database ({@code select SEQ.nextval from dual}), which H2 2.x rejects outside its Oracle mode.
+     *
+     * @param databaseProductName the product name the JDBC driver reports, {@code null} when unknown
+     * @param sequenceName        the sequence
+     * @return the select giving the next value as its only cell
+     */
+    public static String sequenceNextValueSql(String databaseProductName, String sequenceName) {
+        if (databaseProductName != null) {
+            if (databaseProductName.equals(DictDatabaseType.H2)
+                    || databaseProductName.equals(DictDatabaseType.MicrosoftSQL)
+                    || databaseProductName.startsWith("HSQL")) {
+                return "select next value for " + sequenceName;
+            }
+            if (databaseProductName.equals(DictDatabaseType.PostgreSQL)) {
+                return "select nextval('" + sequenceName + "')";
+            }
+            if (databaseProductName.equals("MariaDB")) {
+                return "select nextval(" + sequenceName + ")";
+            }
+        }
+        return "select " + sequenceName + ".nextval from dual";
+    }
+
+    private static String databaseProductName(Connection conn) {
+        try {
+            return conn.getMetaData().getDatabaseProductName();
+        } catch (SQLException | RuntimeException e) {
+            return null;
         }
     }
 

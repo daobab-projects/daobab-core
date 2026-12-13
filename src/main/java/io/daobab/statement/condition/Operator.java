@@ -53,6 +53,26 @@ public enum Operator {
         return text;
     }
 
+    /**
+     * The operator sent in a remote query: by its name ({@code LT}) or by its SQL text ({@code " < "}). Which of
+     * them arrives depends on the JSON mapper of the transport - Jackson 3 writes an enum through its
+     * {@code toString()} by default, while Jackson 2 wrote its name.
+     *
+     * @param remote the name or the SQL text of the operator
+     * @return the operator
+     * @throws IllegalArgumentException when no operator has such a name or text
+     */
+    public static Operator fromRemote(String remote) {
+        if (remote == null) throw new IllegalArgumentException("No operator given");
+        String trimmed = remote.trim();
+        for (Operator operator : values()) {
+            if (operator.name().equals(trimmed) || operator.text.trim().equalsIgnoreCase(trimmed)) {
+                return operator;
+            }
+        }
+        throw new IllegalArgumentException("No operator " + remote);
+    }
+
 
     /**
      * Whether the operator compares against a collection of values ({@link #IN} or {@link #NOT_IN}).

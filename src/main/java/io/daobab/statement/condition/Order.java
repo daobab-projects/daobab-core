@@ -1,11 +1,13 @@
 package io.daobab.statement.condition;
 
+import io.daobab.error.MandatoryColumn;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.TableColumn;
 import io.daobab.query.marschal.Marshaller;
 import io.daobab.statement.condition.base.OrderDirection;
 import io.daobab.statement.condition.base.OrderField;
+import io.daobab.target.Target;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -133,6 +135,10 @@ public class Order {
             Object val = entry.getValue();
             if (val instanceof Entity valEntity) {
                 rv.put(entry.getKey(), Marshaller.marshalEntity(valEntity));
+            } else if (val instanceof Column<?, ?, ?> column) {
+                //the column itself references its entity, which references the column: a JSON mapper sending
+                //the remote query met a cycle
+                rv.put(entry.getKey(), Marshaller.marshallColumnToString(column));
             } else if (val instanceof TableColumn tableColumn) {
                 rv.put(entry.getKey(), Marshaller.marshallColumnToString(tableColumn));
             } else {
@@ -144,7 +150,34 @@ public class Order {
 
 
     /** Rebuilds the ordering from its remote representation (not implemented yet). */
-    public void fromRemote() {
-
+    /**
+     * Rebuilds the order sent in a remote query ({@link #toMap()}): a marshalled column, or an identifier.
+     *
+     * @param target the target the columns are resolved against
+     * @param map    the remote representation
+     * @return the order, or {@code null} when the map holds none
+     */
+    @SuppressWarnings("unchecked")
+    public static Order fromRemote(Target target, Map<String, Object> map) {
+        if (map == null || map.isEmpty()) return null;
+        Order rv = new Order();
+        for (int pointer = 1; ; pointer++) {
+            Object asc = map.get(OrderDirection.ORDERASC + pointer);
+            Object desc = map.get(OrderDirection.ORDERDESC + pointer);
+            Object field = asc != null ? asc : desc;
+            if (field == null) {
+                return rv;
+            }
+            boolean ascending = asc != null;
+            if (field instanceof Map) {
+                Column<?, ?, ?> column = Marshaller.fromRemote(target, (Map<String, Object>) field);
+                if (column == null) throw new MandatoryColumn();
+                if (ascending) rv.asc(column);
+                else rv.desc(column);
+            } else {
+                if (ascending) rv.asc(String.valueOf(field));
+                else rv.desc(String.valueOf(field));
+            }
+        }
     }
 }

@@ -368,6 +368,14 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         if (fields != null) {
             setFields(Marshaller.unMarshallColumns((Map<String, Object>) fields, target));
         }
+        //the order and limit used to be sent, but never read back: the remote query ran unordered and unlimited
+        if (order instanceof Map) {
+            orderBy(Order.fromRemote(target, (Map<String, Object>) order));
+        }
+        Object limit = rv.get(DictRemoteKey.LIMIT);
+        if (limit instanceof Map) {
+            setTempLimit(Limit.fromRemote((Map<String, Object>) limit));
+        }
 
 
         IdentifierStorage storage = new IdentifierStorage();

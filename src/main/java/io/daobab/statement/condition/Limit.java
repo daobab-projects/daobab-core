@@ -96,6 +96,19 @@ public class Limit {
         return map;
     }
 
+    /**
+     * Rebuilds the limit sent in a remote query ({@link #getLimitMap()}). A limit given as a {@code DaoParam}
+     * cannot be sent, only a number.
+     *
+     * @param map the remote representation
+     * @return the limit, or {@code null} when the map holds no numeric limit
+     */
+    public static Limit fromRemote(Map<String, Object> map) {
+        if (map == null || !(map.get(LIMIT_KEY) instanceof Number limit)) return null;
+        Object offset = map.get(OFFSET_KEY);
+        return offset instanceof Number from ? new Limit(from.intValue(), limit.intValue()) : new Limit(limit.intValue());
+    }
+
 
     /** Whether the limit is supplied by a frozen-query parameter rather than a fixed number. */
     public boolean isDaoParamInUse() {

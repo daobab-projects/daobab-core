@@ -41,10 +41,13 @@ public final class DataBaseQueryUpdate<E extends Entity> extends DataBaseQueryBa
         for (TableColumn tableColumn : target.getColumnsForTable(entity)) {
             Column column = tableColumn.getColumn();
             if (column.getColumnName().equals(entity.colID().getColumnName())) continue;
-            if (column.getThisValue() == null) {
+            //the value of the entity given, not of the instance the column was taken from: the columns come from
+            //a cache filled by the first instance of the class, so the update used to write that one's values
+            Object value = column.getValue((RelatedTo) entity);
+            if (value == null) {
                 sf.setNull(column);
             } else {
-                sf.setValue((Column<?, Object, ?>) column, column.getThisValue());
+                sf.setValue((Column<?, Object, ?>) column, value);
             }
         }
         set(sf);

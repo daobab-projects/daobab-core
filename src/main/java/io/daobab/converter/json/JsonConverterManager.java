@@ -95,6 +95,7 @@ public class JsonConverterManager {
         //additional commonly-used value types
         registerTypeConverter(ZoneId.class, new JsonZoneIdConverter());
         registerTypeConverter(Currency.class, new JsonCurrencyConverter());
+        registerTypeConverter(Class.class, new JsonClassConverter());
 
 //        for (Entity entity : target.getTables()) {
 //            if (entity instanceof PrimaryKey) {

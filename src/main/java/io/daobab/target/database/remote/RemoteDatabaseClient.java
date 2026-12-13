@@ -11,6 +11,7 @@ import io.daobab.target.BaseTarget;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.buffer.single.PlateBuffer;
 import io.daobab.target.buffer.single.Plates;
+import io.daobab.target.database.FrozenQueryBuffer;
 import io.daobab.target.database.QueryTarget;
 import io.daobab.target.database.RecordMapper;
 import io.daobab.target.database.converter.dateformat.DatabaseDateConverter;
@@ -35,6 +36,14 @@ import java.util.stream.Collectors;
 public abstract class RemoteDatabaseClient extends BaseTarget implements QueryTarget {
 
     protected Logger log = LoggerFactory.getLogger(this.getClass().getName());
+
+    // QueryTarget caches the native queries in it: without it every remote client had to provide one itself
+    private final FrozenQueryBuffer frozenQueryBuffer = new FrozenQueryBuffer();
+
+    @Override
+    public FrozenQueryBuffer getFrozenQueryBuffer() {
+        return frozenQueryBuffer;
+    }
 
     @Override
     public boolean getShowSql() {
@@ -78,6 +87,10 @@ public abstract class RemoteDatabaseClient extends BaseTarget implements QueryTa
         ResponseWrapper response = callEndpoint(query, true);
         if (Integer.parseInt(response.getStatus()) < 0) {
             throw new RemoteDaobabException(response);
+        }
+        //no content: the remote target found no such entity
+        if (response.getContent() == null) {
+            return null;
         }
         return EntityCreator.createEntityFromJson(query.getEntityClass(), (String) response.getContent());
     }

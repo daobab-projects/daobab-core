@@ -259,18 +259,29 @@ public interface DataBaseTargetLogic extends QueryResolverTransmitter, QueryTarg
      */
     @Override
     default <E extends Entity> int delete(DataBaseQueryDelete<E> query, Propagation propagation) {
+        //checked before the propagation is resolved: inside a transaction started for the statement the
+        //refusal would reach the caller wrapped into "Transaction related exception", not as itself
+        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
+        if (query.getWhereWrapper() == null) {
+            throw new MandatoryWhere();
+        }
         return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).delete(query, transaction));
     }
 
     /** Runs the update under the requested {@link Propagation}. See {@link #delete(DataBaseQueryDelete, Propagation)}. */
     @Override
     default <E extends Entity> int update(DataBaseQueryUpdate<E> query, Propagation propagation) {
+        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
+        if (query.getWhereWrapper() == null) {
+            throw new MandatoryWhere();
+        }
         return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).update(query, transaction));
     }
 
     /** Runs the insert under the requested {@link Propagation}. See {@link #delete(DataBaseQueryDelete, Propagation)}. */
     @Override
     default <E extends Entity> E insert(DataBaseQueryInsert<E> query, Propagation propagation) {
+        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
         return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).insert(query, transaction));
     }
 

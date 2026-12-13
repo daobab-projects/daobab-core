@@ -28,16 +28,21 @@ public class StatisticCollectorImpl extends LinkedHashMap<String, StatisticRecor
     private int bufferSize = 500;
     private long ignoreBelowMilliseconds = 0;
 
+    // A StatisticRecord is an immutable Table: every setter returns a new record and leaves the one it was called
+    // on untouched. The collector used to call the setters for their side effect only, so a record never got past
+    // its first state (no status, response date nor execution time), and a procedure call failing on the database
+    // got a NullPointerException out of the missing response date instead of its SQL error.
+
     @Override
     public void send(StatisticQuery query) {
         if (ignoreSuccessful) {
             return;
         }
-        StatisticRecord statisticRecord = new StatisticRecord(query.getIdentifier());
         if (query.getIdentifier() == null) {
             query.setIdentifier(generateIdentifier());
         }
-        statisticRecord.setId(query.getIdentifier())
+        StatisticRecord statisticRecord = new StatisticRecord(query.getIdentifier())
+                .setId(query.getIdentifier())
                 .setRequestDate(toCurrentTimestamp())
                 .setRelatedEntity(query.getEntityName())
                 .setRequestType(query.getQueryType())
@@ -54,56 +59,26 @@ public class StatisticCollectorImpl extends LinkedHashMap<String, StatisticRecor
         if (query.getIdentifier() == null) {
             query.setIdentifier(generateIdentifier());
         }
-        StatisticRecord statisticRecord = get(query.getIdentifier());
-        if (statisticRecord == null) {
-            statisticRecord = new StatisticRecord(query.getIdentifier());
-            put(query.getIdentifier(), statisticRecord);
-        }
-
-        statisticRecord.setResponseDate(toCurrentTimestamp())
+        StatisticRecord statisticRecord = recordOf(query.getIdentifier())
+                .setResponseDate(toCurrentTimestamp())
                 .setStatus(CallStatus.RECEIVED);
         if (query.getSentQuery() != null) {
-
-            statisticRecord.setSqlQuery(query.getSentQuery().replaceAll(lineSep, ""));
+            statisticRecord = statisticRecord.setSqlQuery(query.getSentQuery().replaceAll(lineSep, ""));
         }
-        long executionTime = getExecutionTime(statisticRecord);
-        if (executionTime < ignoreBelowMilliseconds) {
-            remove(query.getIdentifier());
-        }
-        statisticRecord.setExecutionTime(executionTime);
+        store(query.getIdentifier(), statisticRecord);
     }
 
     @Override
     public void error(StatisticQuery query, Throwable result) {
-        boolean daobabException = result instanceof DaobabException;
-        String cause = "";
-        if (daobabException) {
-            DaobabException daobabException1 = (DaobabException) result;
-            cause = daobabException1.getStatusDesc();
-        } else {
-            cause = result.getMessage();
+        if (query.getIdentifier() == null) {
+            query.setIdentifier(generateIdentifier());
         }
-        StatisticRecord statisticRecord = get(query.getIdentifier());
-        if (statisticRecord == null) {
-            statisticRecord = new StatisticRecord(query.getIdentifier());
-            put(query.getIdentifier(), statisticRecord);
-        }
-        statisticRecord.setStatus(CallStatus.ERROR)
-                .setErrorDesc(cause);
-        long executionTime = getExecutionTime(statisticRecord);
-        if (executionTime < ignoreBelowMilliseconds) {
-            remove(query.getIdentifier());
-        }
-        statisticRecord.setExecutionTime(executionTime);
+        StatisticRecord statisticRecord = recordOf(query.getIdentifier())
+                .setResponseDate(toCurrentTimestamp())
+                .setStatus(CallStatus.ERROR)
+                .setErrorDesc(causeOf(result));
+        store(query.getIdentifier(), statisticRecord);
     }
-
-    private long getExecutionTime(StatisticRecord statisticRecord) {
-        if (statisticRecord == null || statisticRecord.getResponseDate() == null || statisticRecord.getRequestDate() == null) {
-            return 0;
-        }
-        return statisticRecord.getResponseDate().getTime() - statisticRecord.getRequestDate().getTime();
-    }
-
 
     @Override
     public String sendProcedure(String procedureName) {
@@ -129,48 +104,67 @@ public class StatisticCollectorImpl extends LinkedHashMap<String, StatisticRecor
         if (ignoreSuccessful) {
             return;
         }
-
-        StatisticRecord statisticRecord = computeIfAbsent(identifier, r ->
-                new StatisticRecord(identifier)
-                        .setId(identifier)
-                        .setRequestDate(toCurrentTimestamp())
-                        .setProcedureName(procedureName)
-                        .setRequestType(QueryType.PROCEDURE)
-                        .setStatus(CallStatus.RECEIVED));
-
-        statisticRecord.setResponseDate(toCurrentTimestamp());
+        StatisticRecord statisticRecord = procedureRecordOf(procedureName, identifier)
+                .setResponseDate(toCurrentTimestamp())
+                .setStatus(CallStatus.RECEIVED);
         if (query != null) {
-            statisticRecord.setSqlQuery(query.replaceAll(lineSep, ""));
+            statisticRecord = statisticRecord.setSqlQuery(query.replaceAll(lineSep, ""));
         }
-        long executionTime = getExecutionTime(statisticRecord);
-        if (executionTime < ignoreBelowMilliseconds) {
-            remove(identifier);
-        }
-        statisticRecord.setExecutionTime(executionTime);
+        store(identifier, statisticRecord);
     }
 
     @Override
     public void errorProcedure(String procedureName, String identifier, String query, Throwable result) {
-        boolean daobabException = result instanceof DaobabException;
-        String cause;
-        if (daobabException) {
-            DaobabException daobabException1 = (DaobabException) result;
-            cause = daobabException1.getStatusDesc();
-        } else {
-            cause = result.getMessage();
+        StatisticRecord statisticRecord = procedureRecordOf(procedureName, identifier)
+                .setResponseDate(toCurrentTimestamp())
+                .setStatus(CallStatus.ERROR)
+                .setErrorDesc(causeOf(result));
+        if (query != null) {
+            statisticRecord = statisticRecord.setSqlQuery(query.replaceAll(lineSep, ""));
         }
+        store(identifier, statisticRecord);
+    }
+
+    /** The record sent under the identifier, or a new one when it is unknown (e.g. evicted from the buffer). */
+    private StatisticRecord recordOf(String identifier) {
         StatisticRecord statisticRecord = get(identifier);
-        if (statisticRecord == null) {
-            statisticRecord = new StatisticRecord(identifier);
-            put(identifier, statisticRecord);
+        return statisticRecord != null ? statisticRecord : new StatisticRecord(identifier).setId(identifier);
+    }
+
+    private StatisticRecord procedureRecordOf(String procedureName, String identifier) {
+        StatisticRecord statisticRecord = get(identifier);
+        if (statisticRecord != null) {
+            return statisticRecord;
         }
-        statisticRecord.setStatus(CallStatus.ERROR)
-                .setErrorDesc(cause);
-        long executionTime = statisticRecord.getResponseDate().getTime() - statisticRecord.getRequestDate().getTime();
+        return new StatisticRecord(identifier)
+                .setId(identifier)
+                .setRequestDate(toCurrentTimestamp())
+                .setProcedureName(procedureName)
+                .setRequestType(QueryType.PROCEDURE);
+    }
+
+    /** Puts the updated record back, or drops it when the call was quicker than the configured threshold. */
+    private void store(String identifier, StatisticRecord statisticRecord) {
+        long executionTime = getExecutionTime(statisticRecord);
         if (executionTime < ignoreBelowMilliseconds) {
             remove(identifier);
+            return;
         }
-        statisticRecord.setExecutionTime(executionTime);
+        put(identifier, statisticRecord.setExecutionTime(executionTime));
+    }
+
+    private static String causeOf(Throwable result) {
+        if (result instanceof DaobabException daobabException) {
+            return daobabException.getStatusDesc();
+        }
+        return result.getMessage();
+    }
+
+    private long getExecutionTime(StatisticRecord statisticRecord) {
+        if (statisticRecord == null || statisticRecord.getResponseDate() == null || statisticRecord.getRequestDate() == null) {
+            return 0;
+        }
+        return statisticRecord.getResponseDate().getTime() - statisticRecord.getRequestDate().getTime();
     }
 
 

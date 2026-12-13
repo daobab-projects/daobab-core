@@ -230,6 +230,20 @@ class TestTransactionConnectionHandling {
         assertEquals(1, target.log.closes);
     }
 
+    @Test
+    void aDeleteWithoutWhereIsRefusedAsItselfUnderAPropagation() {
+        //a delete/update run under a propagation used to check the where clause only inside the transaction
+        //started for it, so the MandatoryWhere reached the caller wrapped into "Transaction related exception"
+        StubTarget target = new StubTarget();
+
+        assertThrows(io.daobab.error.MandatoryWhere.class, () -> target.delete(TAB).execute(Propagation.REQUIRED));
+        assertThrows(io.daobab.error.MandatoryWhere.class, () -> target.delete(TAB).execute());
+        assertThrows(io.daobab.error.MandatoryWhere.class,
+                () -> target.update(TAB.colFirstName(), "x").execute(Propagation.REQUIRED));
+
+        assertEquals(0, target.log.connectionsOpened, "nothing may reach the database");
+    }
+
     // ---------------------------------------------------------------- propagations escaping a transaction
 
     @Test

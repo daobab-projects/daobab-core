@@ -106,7 +106,7 @@ public abstract class WhereBase {
                 rv.put(VALUE + rv.getCounter(), val);
             }
             if (operator != null) {
-                rv.put(RELATION + rv.getCounter(), Operator.valueOf(operator));
+                rv.put(RELATION + rv.getCounter(), Operator.fromRemote(operator));
             }
 
             rv.setCounter(rv.getCounter() + 1);

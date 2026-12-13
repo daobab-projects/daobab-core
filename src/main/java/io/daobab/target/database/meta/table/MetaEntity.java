@@ -38,7 +38,10 @@ public class MetaEntity extends Table<MetaEntity> implements TableNameMethod {
     }
 
     public TableColumn addColumn(MetaColumn mc) {
-        return toColumn(this, mc);
+        //added as well, as addColumn(TableColumn) does: returned only, it was missing from columns()
+        TableColumn tc = toColumn(this, mc);
+        columnList.add(tc);
+        return tc;
     }
 
     @Override
