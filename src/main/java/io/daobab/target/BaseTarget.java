@@ -7,6 +7,7 @@ import io.daobab.model.ColumnsProvider;
 import io.daobab.model.Entity;
 import io.daobab.model.EntityAny;
 import io.daobab.model.TableColumn;
+import io.daobab.model.TableNameMethod;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.interceptor.DaobabInterceptor;
 import io.daobab.target.protection.AccessProtector;
@@ -209,8 +210,15 @@ public abstract class BaseTarget implements Target, StatisticCollectorProvider, 
         return getStatisticCollector().getTarget();
     }
 
-    /** The columns of the given entity/provider, cached by its class. */
+    /**
+     * The columns of the given entity/provider, cached by its class when the class tells them: an entity's. A plate
+     * and an entity built at runtime ({@link TableNameMethod}) have the columns of their instance, which were cached
+     * for every other instance of the class (a join on a plate looked for its column among another table's).
+     */
     public List<TableColumn> getColumnsForTable(final ColumnsProvider entity) {
+        if (!(entity instanceof Entity) || entity instanceof TableNameMethod) {
+            return entity.columns();
+        }
         return columnsCache.computeIfAbsent(entity.getClass(), e -> entity.columns());
     }
 

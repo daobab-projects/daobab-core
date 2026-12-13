@@ -75,12 +75,33 @@ public class Plate extends HashMap<String, Map<String, Object>> implements JsonP
         return fields;
     }
 
-    /** The fields that are {@link TableColumn}s. */
+    /**
+     * The columns of the fields: a column is described by the {@link TableColumn} of its entity, when the entity
+     * declares it. A plate of a query holds columns, not table columns - only these were returned, so the list was
+     * empty (and an off-heap buffer of such plates could not be built).
+     */
     @Override
     public List<TableColumn> columns() {
-        return fields.stream()
-                .filter(TableColumn.class::isInstance)
-                .map(TableColumn.class::cast).collect(Collectors.toList());
+        List<TableColumn> columns = new ArrayList<>(fields.size());
+        for (Field field : fields) {
+            if (field instanceof TableColumn tableColumn) {
+                columns.add(tableColumn);
+            } else if (field instanceof Column<?, ?, ?> column) {
+                columns.add(tableColumnOf(column));
+            }
+        }
+        return columns;
+    }
+
+    private static TableColumn tableColumnOf(Column<?, ?, ?> column) {
+        if (!(column instanceof ColumnFunction) && column.getInstance() instanceof Entity entity) {
+            for (TableColumn declared : entity.columns()) {
+                if (declared.getColumn().getFieldName().equals(column.getFieldName())) {
+                    return declared;
+                }
+            }
+        }
+        return new TableColumn(column);
     }
 
     /** The value of the field, wrapped in an {@link Optional}. */

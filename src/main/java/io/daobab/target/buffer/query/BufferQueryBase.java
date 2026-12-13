@@ -207,7 +207,8 @@ public abstract class BufferQueryBase<E extends Entity, Q extends BufferQueryBas
 
     @Override
     public Q having(Having having) {
-        having.optimize();
+        //null: no having (a delete converted to a select passes its own, which it may not have)
+        if (having != null) having.optimize();
         setHavingWrapper(having);
         return (Q) this;
     }
