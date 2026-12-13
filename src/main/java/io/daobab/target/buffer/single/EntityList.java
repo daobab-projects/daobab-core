@@ -1,20 +1,24 @@
 package io.daobab.target.buffer.single;
 
 import io.daobab.converter.json.JsonConverterManager;
+import io.daobab.error.AtLeastOneColumnToUpdateIsRequired;
 import io.daobab.error.BufferedOperationAllowedOnlyForSingleEntityColumns;
 import io.daobab.error.DaobabException;
 import io.daobab.error.TargetDoesNotSupport;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.Plate;
+import io.daobab.model.PrimaryKey;
 import io.daobab.model.RelatedTo;
 import io.daobab.query.base.Query;
 import io.daobab.result.EntitiesBufferIndexed;
 import io.daobab.statement.condition.Limit;
+import io.daobab.statement.condition.SetFields;
 import io.daobab.statement.condition.base.OrderDirection;
 import io.daobab.statement.condition.base.OrderField;
 import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.statement.function.type.ColumnFunction;
+import io.daobab.target.buffer.BufferKeys;
 import io.daobab.target.buffer.function.BufferFunctionManager;
 import io.daobab.target.buffer.query.*;
 import io.daobab.target.buffer.transaction.OpenedTransactionBufferTarget;
@@ -30,8 +34,12 @@ import io.daobab.transaction.Propagation;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
@@ -289,40 +297,153 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         return rv;
     }
 
+    /**
+     * Removes the entities the query selects (its WHERE, ORDER BY and LIMIT): these very entities - an equal one
+     * which the query does not select stays.
+     *
+     * @return the entities removed
+     */
+    @SuppressWarnings("unchecked")
     @Override
-    public <E extends Entity> int delete(BufferQueryDelete<E> query, boolean transaction) {
+    public <E1 extends Entity> int delete(BufferQueryDelete<E1> query, boolean transaction) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        List<E> toRemove = query.toSelect().findMany();
-        toRemove.forEach(this::remove);
-        return toRemove.size();
+        return writing(() -> {
+            Set<E> removed = identitySet((List<E>) query.toSelect().findMany());
+            int before = size();
+            if (!removed.isEmpty()) {
+                removeIf(removed::contains);
+                //removeIf goes through the iterator, which does not tell the indexes
+                onModification();
+            }
+            return before - size();
+        });
     }
 
+    /**
+     * Sets the values of the query's SET on the entities it selects (its WHERE, ORDER BY and LIMIT). An entity is
+     * immutable: each one is replaced by the entity of the new values, at its position. A value not of its column's
+     * type is refused before any entity changes.
+     *
+     * @return the entities updated
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
     @Override
-    public <E extends Entity> int update(BufferQueryUpdate<E> query, boolean transaction) {
-        throw new TargetDoesNotSupport();
-//        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-//        return 0;
+    public <E1 extends Entity> int update(BufferQueryUpdate<E1> query, boolean transaction) {
+        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
+        SetFields set = query.getSetFields();
+        if (set == null || set.size() == 0) {
+            throw new AtLeastOneColumnToUpdateIsRequired();
+        }
+        for (int i = 1; i < set.getCounter(); i++) {
+            Column column = set.getFieldForPointer(i);
+            Object value = set.getValueForPointer(i);
+            if (!column.entityClass().isAssignableFrom(entityClazz)) {
+                throw new DaobabException("Column %s is not a column of %s", column.getColumnName(), entityClazz.getName());
+            }
+            if (value != null && !column.getFieldClass().isInstance(value)) {
+                throw new DaobabException("Column %s holds %s, not a %s", column.getColumnName(), column.getFieldClass().getName(), value.getClass().getName());
+            }
+        }
+        return writing(() -> {
+            Set<E> updated = identitySet(new EntityList<>(filter((Query) query), entityClazz).orderAndLimit((Query) query));
+            int count = 0;
+            for (int position = 0; position < size(); position++) {
+                E entity = get(position);
+                if (!updated.contains(entity)) {
+                    continue;
+                }
+                for (int i = 1; i < set.getCounter(); i++) {
+                    entity = (E) ((Column) set.getFieldForPointer(i)).setValue((RelatedTo) entity, set.getValueForPointer(i));
+                }
+                set(position, entity);
+                count++;
+            }
+            return count;
+        });
     }
 
+    /**
+     * Adds the entity of the query. A primary key of a sequence or of an auto increment the entity has no value of
+     * gets the greatest one of the list plus one (see {@link BufferKeys}).
+     *
+     * @return the entity added: with its generated key
+     */
     @Override
-    public <E extends Entity> E insert(BufferQueryInsert<E> query, boolean transaction) {
-        throw new TargetDoesNotSupport();
-//        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-//        return null;
+    public <E1 extends Entity> E1 insert(BufferQueryInsert<E1> query, boolean transaction) {
+        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
+        return writing(() -> {
+            E1 inserted = keyed(query, new BufferKeys());
+            add(ownEntity(inserted));
+            return inserted;
+        });
     }
 
+    /**
+     * Adds the entities, at once: an entity of another class refuses them all.
+     */
     @Override
-    public <E extends Entity> int delete(BufferQueryDelete<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        List<E> toRemove = query.toSelect().findMany();
+    public <E1 extends Entity> boolean insertAll(Collection<E1> entities) {
+        return writing(() -> {
+            BufferKeys keys = new BufferKeys();
+            List<E> inserted = new ArrayList<>(entities.size());
+            for (E1 entity : entities) {
+                BufferQueryInsert<E1> query = new BufferQueryInsert<>(this, entity);
+                getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
+                inserted.add(ownEntity(keyed(query, keys)));
+            }
+            return addAll(inserted);
+        });
+    }
 
+    /**
+     * As {@link #insertAll(Collection)}: the list has no transactions to commit.
+     */
+    @Override
+    public <E1 extends Entity> boolean insertAll(Collection<E1> entities, int commitEvery) {
+        return insertAll(entities);
+    }
+
+    /**
+     * As {@link #delete(BufferQueryDelete, boolean)}: the list has no transactions, a delete is done at once.
+     */
+    @Override
+    public <E1 extends Entity> int delete(BufferQueryDelete<E1> query, Propagation propagation) {
+        return delete(query, false);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private <E1 extends Entity> E1 keyed(BufferQueryInsert<E1> query, BufferKeys keys) {
+        return keys.keyed(query, () -> {
+            Column key = ((PrimaryKey) query.getEntity()).colID();
+            Object greatest = null;
+            for (E entity : this) {
+                greatest = BufferKeys.greater(greatest, key.getValue((RelatedTo) entity));
+            }
+            return greatest;
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private E ownEntity(Entity entity) {
+        if (!entityClazz.isInstance(entity)) {
+            throw new DaobabException("A list of %s cannot hold %s", entityClazz.getName(), entity == null ? null : entity.getClass().getName());
+        }
+        return (E) entity;
+    }
+
+    private Set<E> identitySet(List<E> entities) {
+        Set<E> set = Collections.newSetFromMap(new IdentityHashMap<>());
+        set.addAll(entities);
+        return set;
+    }
+
+    private <T> T writing(Supplier<T> action) {
         writeLock.lock();
         try {
-            toRemove.forEach(this::remove);
+            return action.get();
         } finally {
             writeLock.unlock();
         }
-        return toRemove.size();
     }
 
     public EntityList<E> writeLockDo(UnaryOperator<EntityList<E>> function) {
@@ -344,18 +465,20 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
     }
 
 
+    /**
+     * As {@link #update(BufferQueryUpdate, boolean)}: the list has no transactions, an update is done at once.
+     */
     @Override
-    public <E extends Entity> int update(BufferQueryUpdate<E> query, Propagation propagation) {
-        throw new TargetDoesNotSupport();
-//        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-//        return 0;
+    public <E1 extends Entity> int update(BufferQueryUpdate<E1> query, Propagation propagation) {
+        return update(query, false);
     }
 
+    /**
+     * As {@link #insert(BufferQueryInsert, boolean)}: the list has no transactions, an insert is done at once.
+     */
     @Override
-    public <E extends Entity> E insert(BufferQueryInsert<E> query, Propagation propagation) {
-        throw new TargetDoesNotSupport();
-//        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-//        return null;
+    public <E1 extends Entity> E1 insert(BufferQueryInsert<E1> query, Propagation propagation) {
+        return insert(query, false);
     }
 
     @Override

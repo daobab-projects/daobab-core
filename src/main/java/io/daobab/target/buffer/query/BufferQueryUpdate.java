@@ -69,6 +69,8 @@ public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E
             throw new AtLeastOneColumnToUpdateIsRequired();
         }
         init(target, target.getEntityName(setFields.getFieldForPointer(1).entityClass()));
+        //the entity class tells a target of several tables (MultiEntityTarget) whose entities to update
+        setEntityClass(setFields.getFieldForPointer(1).entityClass());
 
         set(setFields);
         setEntity((E) setFields.getFieldForPointer(1).getInstance());

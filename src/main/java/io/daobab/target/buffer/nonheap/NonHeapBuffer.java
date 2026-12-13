@@ -6,10 +6,8 @@ import io.daobab.error.DaobabException;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.Field;
-import io.daobab.model.IdGeneratorType;
 import io.daobab.model.Plate;
 import io.daobab.model.PrimaryKey;
-import io.daobab.model.RelatedTo;
 import io.daobab.model.TableColumn;
 import io.daobab.query.base.Query;
 import io.daobab.result.predicate.GeneralWhereAnd;
@@ -24,6 +22,7 @@ import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.statement.function.type.ColumnFunction;
 import io.daobab.statement.where.base.Where;
 import io.daobab.target.BaseTarget;
+import io.daobab.target.buffer.BufferKeys;
 import io.daobab.target.buffer.BufferQueryTarget;
 import io.daobab.target.buffer.function.BufferFunctionManager;
 import io.daobab.target.buffer.nonheap.codec.CodecRegistry;
@@ -37,8 +36,6 @@ import io.daobab.target.protection.BasicAccessProtector;
 import io.daobab.target.protection.OperationType;
 import io.daobab.transaction.Propagation;
 
-import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.Lock;
@@ -581,7 +578,7 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
     public <E extends Entity> E insert(BufferQueryInsert<E> query, boolean transaction) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
         return writing(() -> {
-            E inserted = keyed(query, new NextKey());
+            E inserted = keyed(query, new BufferKeys());
             addAll(List.of(rowToInsert(inserted)));
             return inserted;
         });
@@ -601,7 +598,7 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
     @Override
     public <E extends Entity> boolean insertAll(Collection<E> entities) {
         return writing(() -> {
-            NextKey nextKey = new NextKey();
+            BufferKeys nextKey = new BufferKeys();
             List<R> rows = new ArrayList<>(entities.size());
             for (E entity : entities) {
                 BufferQueryInsert<E> query = new BufferQueryInsert<>(this, entity);
@@ -626,58 +623,18 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
     protected abstract R rowToInsert(Entity entity);
 
     /**
-     * The next key of a sequence or an auto increment, within one insert of rows.
+     * The entity of the insert, with the next key when the buffer has to give one (see {@link BufferKeys}).
      */
-    private static final class NextKey {
-        private Object last;
-    }
-
-    /**
-     * The entity of the insert, with the next key when the buffer has to give one.
-     */
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private <E extends Entity> E keyed(BufferQueryInsert<E> query, NextKey nextKey) {
-        E entity = query.getEntity();
-        if (entity == null) {
-            throw new DaobabException("An insert into an off-heap buffer needs an entity");
-        }
-        IdGeneratorType generator = query.getDictIdGenerator();
-        if (!(entity instanceof PrimaryKey pk) || pk.getId() != null
-                || !(IdGeneratorType.SEQUENCE.equals(generator) || IdGeneratorType.AUTO_INCREMENT.equals(generator))) {
-            return entity;
-        }
-        int column = columnOf(pk.colID());
-        if (nextKey.last == null) {
+    @SuppressWarnings("rawtypes")
+    private <E extends Entity> E keyed(BufferQueryInsert<E> query, BufferKeys keys) {
+        return keys.keyed(query, () -> {
+            int column = columnOf(((PrimaryKey) query.getEntity()).colID());
             Object greatest = null;
             for (int position = 0; position < store.size(); position++) {
-                Object key = store.read(position, column);
-                if (key != null && (greatest == null || ((Comparable) key).compareTo(greatest) > 0)) {
-                    greatest = key;
-                }
+                greatest = BufferKeys.greater(greatest, store.read(position, column));
             }
-            nextKey.last = greatest == null ? zeroOf(columnTypes[column], pk) : greatest;
-        }
-        nextKey.last = plusOne(nextKey.last, pk);
-        return (E) pk.colID().setValue((RelatedTo) entity, nextKey.last);
-    }
-
-    private static Object zeroOf(Class<?> type, PrimaryKey<?, ?, ?> pk) {
-        if (Integer.class.equals(type)) return 0;
-        if (Long.class.equals(type)) return 0L;
-        if (BigDecimal.class.equals(type)) return BigDecimal.ZERO;
-        if (BigInteger.class.equals(type)) return BigInteger.ZERO;
-        throw new DaobabException("An off-heap buffer cannot give the next key of %s: its type %s is not a number, set the key",
-                pk.colID().getColumnName(), type.getName());
-    }
-
-    private static Object plusOne(Object key, PrimaryKey<?, ?, ?> pk) {
-        return switch (key) {
-            case Integer i -> i + 1;
-            case Long l -> l + 1;
-            case BigDecimal d -> d.add(BigDecimal.ONE);
-            case BigInteger b -> b.add(BigInteger.ONE);
-            default -> zeroOf(key.getClass(), pk);
-        };
+            return greatest;
+        });
     }
 
     /**
