@@ -218,7 +218,11 @@ public abstract class BufferQueryBase<E extends Entity, Q extends BufferQueryBas
     }
 
     public Q orderBy(Order orderBy) {
-        this.orderBy = orderBy;
+        //each call orders by its columns after those of the calls before (it replaced them); the Order given is
+        //not changed, so it may serve other queries too
+        if (orderBy != null) {
+            this.orderBy = this.orderBy == null ? orderBy : this.orderBy.then(orderBy);
+        }
         return (Q) this;
     }
 

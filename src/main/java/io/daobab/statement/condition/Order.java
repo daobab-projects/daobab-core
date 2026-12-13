@@ -73,6 +73,24 @@ public class Order {
     }
 
     /** The next free pointer; the orderings occupy the pointers {@code 1 .. counter - 1}. */
+    /**
+     * A new ordering: by the columns of this one, then by the columns of {@code next}. Neither is changed.
+     */
+    public Order then(Order next) {
+        Order combined = new Order();
+        for (Order order : List.of(this, next)) {
+            for (int i = 1; i < order.getCounter(); i++) {
+                String kind = order.getOrderKindForPointer(i);
+                Object field = order.getObjectForPointer(i);
+                if (kind != null && field != null) {
+                    combined.getOrderMap().put(kind + combined.getCounter(), field);
+                    combined.setCounter(combined.getCounter() + 1);
+                }
+            }
+        }
+        return combined;
+    }
+
     public int getCounter() {
         return counter;
     }

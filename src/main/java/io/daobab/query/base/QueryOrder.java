@@ -21,7 +21,9 @@ import java.util.function.Supplier;
 public interface QueryOrder<Q extends Query> {
 
     /**
-     * Orders by the given (possibly multi-column) {@link Order}.
+     * Orders by the given (possibly multi-column) {@link Order}, after the order of the calls before: the calls
+     * chain, {@code orderDescBy(a).orderAscBy(b)} orders by {@code a} descending, then by {@code b}. A {@code null}
+     * order changes nothing.
      */
     Q orderBy(Order orderBy);
 
@@ -30,12 +32,12 @@ public interface QueryOrder<Q extends Query> {
         return orderBy(order.get());
     }
 
-    /** Orders by the column, descending. */
+    /** Orders by the column, descending (after the order of the calls before). */
     default Q orderDescBy(Column<?, ?, ?> key) {
         return orderBy(new Order().desc(key));
     }
 
-    /** Orders by the column, ascending. */
+    /** Orders by the column, ascending (after the order of the calls before). */
     default Q orderAscBy(Column<?, ?, ?> key) {
         return orderBy(new Order().asc(key));
     }
