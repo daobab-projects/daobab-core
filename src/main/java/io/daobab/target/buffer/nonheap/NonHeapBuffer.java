@@ -1,11 +1,15 @@
 package io.daobab.target.buffer.nonheap;
 
 import io.daobab.creation.PlateCreator;
+import io.daobab.error.AtLeastOneColumnToUpdateIsRequired;
 import io.daobab.error.DaobabException;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.Field;
+import io.daobab.model.IdGeneratorType;
 import io.daobab.model.Plate;
+import io.daobab.model.PrimaryKey;
+import io.daobab.model.RelatedTo;
 import io.daobab.model.TableColumn;
 import io.daobab.query.base.Query;
 import io.daobab.result.predicate.GeneralWhereAnd;
@@ -13,6 +17,7 @@ import io.daobab.result.predicate.GeneralWhereOr;
 import io.daobab.result.predicate.RowValues;
 import io.daobab.statement.condition.Limit;
 import io.daobab.statement.condition.Operator;
+import io.daobab.statement.condition.SetFields;
 import io.daobab.statement.condition.base.OrderDirection;
 import io.daobab.statement.condition.base.OrderField;
 import io.daobab.statement.condition.base.RowOrdering;
@@ -32,6 +37,8 @@ import io.daobab.target.protection.BasicAccessProtector;
 import io.daobab.target.protection.OperationType;
 import io.daobab.transaction.Propagation;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.Lock;
@@ -53,7 +60,9 @@ import static io.daobab.statement.where.base.WhereBase.OR;
  * rows drops the indexes. A WHERE the indexes answer whole is not tested on the rows at all; one they answer in part
  * is tested on the rows they leave.
  * <p>
- * Thread-safe: any number of queries run at once; {@code add} and {@code remove} wait for them and block them. A
+ * The rows change by {@code add} and {@code remove}, and by the insert, delete and update queries.
+ * <p>
+ * Thread-safe: any number of queries run at once; a change of the rows waits for them and blocks them. A
  * query returns rows read out of the buffer, not views of it.
  *
  * @param <R> the row type: an entity or a plate
@@ -539,41 +548,196 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
         });
     }
 
+    /**
+     * Removes the rows the query selects (its WHERE, ORDER BY and LIMIT).
+     *
+     * @return the rows removed
+     */
     @Override
     public <E extends Entity> int delete(BufferQueryDelete<E> query, boolean transaction) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        return 0;
+        return deleteRows(query);
     }
 
+    /**
+     * Sets the values of the query's SET on the rows it selects (its WHERE, ORDER BY and LIMIT). A value not of its
+     * column's type is refused before any row changes.
+     *
+     * @return the rows updated
+     */
     @Override
     public <E extends Entity> int update(BufferQueryUpdate<E> query, boolean transaction) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-        return 0;
+        return updateRows(query);
     }
 
+    /**
+     * Adds the entity of the query as a row. A primary key of a sequence or of an auto increment the entity has no
+     * value of gets the greatest one of the buffer plus one, as a database would give the next one.
+     *
+     * @return the entity added: with its generated key
+     */
     @Override
     public <E extends Entity> E insert(BufferQueryInsert<E> query, boolean transaction) {
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-        return null;
+        return writing(() -> {
+            E inserted = keyed(query, new NextKey());
+            addAll(List.of(rowToInsert(inserted)));
+            return inserted;
+        });
     }
 
-    @Override
-    public <E extends Entity> int delete(BufferQueryDelete<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.DELETE);
-        return 0;
-    }
-
-    @Override
-    public <E extends Entity> int update(BufferQueryUpdate<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.UPDATE);
-        return 0;
-    }
-
+    /**
+     * As {@link #insert(BufferQueryInsert, boolean)}: the buffer has no transactions, an insert is done at once.
+     */
     @Override
     public <E extends Entity> E insert(BufferQueryInsert<E> query, Propagation propagation) {
-        getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
-        return null;
+        return insert(query, false);
     }
+
+    /**
+     * Adds the entities as rows, at once: a value not of its column's type refuses them all.
+     */
+    @Override
+    public <E extends Entity> boolean insertAll(Collection<E> entities) {
+        return writing(() -> {
+            NextKey nextKey = new NextKey();
+            List<R> rows = new ArrayList<>(entities.size());
+            for (E entity : entities) {
+                BufferQueryInsert<E> query = new BufferQueryInsert<>(this, entity);
+                getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.INSERT);
+                rows.add(rowToInsert(keyed(query, nextKey)));
+            }
+            return addAll(rows);
+        });
+    }
+
+    /**
+     * As {@link #insertAll(Collection)}: the buffer has no transactions to commit.
+     */
+    @Override
+    public <E extends Entity> boolean insertAll(Collection<E> entities, int commitEvery) {
+        return insertAll(entities);
+    }
+
+    /**
+     * The row of the inserted entity.
+     */
+    protected abstract R rowToInsert(Entity entity);
+
+    /**
+     * The next key of a sequence or an auto increment, within one insert of rows.
+     */
+    private static final class NextKey {
+        private Object last;
+    }
+
+    /**
+     * The entity of the insert, with the next key when the buffer has to give one.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private <E extends Entity> E keyed(BufferQueryInsert<E> query, NextKey nextKey) {
+        E entity = query.getEntity();
+        if (entity == null) {
+            throw new DaobabException("An insert into an off-heap buffer needs an entity");
+        }
+        IdGeneratorType generator = query.getDictIdGenerator();
+        if (!(entity instanceof PrimaryKey pk) || pk.getId() != null
+                || !(IdGeneratorType.SEQUENCE.equals(generator) || IdGeneratorType.AUTO_INCREMENT.equals(generator))) {
+            return entity;
+        }
+        int column = columnOf(pk.colID());
+        if (nextKey.last == null) {
+            Object greatest = null;
+            for (int position = 0; position < store.size(); position++) {
+                Object key = store.read(position, column);
+                if (key != null && (greatest == null || ((Comparable) key).compareTo(greatest) > 0)) {
+                    greatest = key;
+                }
+            }
+            nextKey.last = greatest == null ? zeroOf(columnTypes[column], pk) : greatest;
+        }
+        nextKey.last = plusOne(nextKey.last, pk);
+        return (E) pk.colID().setValue((RelatedTo) entity, nextKey.last);
+    }
+
+    private static Object zeroOf(Class<?> type, PrimaryKey<?, ?, ?> pk) {
+        if (Integer.class.equals(type)) return 0;
+        if (Long.class.equals(type)) return 0L;
+        if (BigDecimal.class.equals(type)) return BigDecimal.ZERO;
+        if (BigInteger.class.equals(type)) return BigInteger.ZERO;
+        throw new DaobabException("An off-heap buffer cannot give the next key of %s: its type %s is not a number, set the key",
+                pk.colID().getColumnName(), type.getName());
+    }
+
+    private static Object plusOne(Object key, PrimaryKey<?, ?, ?> pk) {
+        return switch (key) {
+            case Integer i -> i + 1;
+            case Long l -> l + 1;
+            case BigDecimal d -> d.add(BigDecimal.ONE);
+            case BigInteger b -> b.add(BigInteger.ONE);
+            default -> zeroOf(key.getClass(), pk);
+        };
+    }
+
+    /**
+     * As {@link #delete(BufferQueryDelete, boolean)}: the buffer has no transactions, a delete is done at once.
+     */
+    @Override
+    public <E extends Entity> int delete(BufferQueryDelete<E> query, Propagation propagation) {
+        return delete(query, false);
+    }
+
+    /**
+     * As {@link #update(BufferQueryUpdate, boolean)}: the buffer has no transactions, an update is done at once.
+     */
+    @Override
+    public <E extends Entity> int update(BufferQueryUpdate<E> query, Propagation propagation) {
+        return update(query, false);
+    }
+
+    private int deleteRows(Query<?, ?, ?> query) {
+        return writing(() -> {
+            List<Integer> positions = select(query, 0);
+            if (!positions.isEmpty()) {
+                BitSet removed = new BitSet(store.size());
+                positions.forEach(removed::set);
+                store.removeAll(removed);
+            }
+            return positions.size();
+        });
+    }
+
+    private int updateRows(BufferQueryUpdate<?> query) {
+        SetFields set = query.getSetFields();
+        if (set == null || set.size() == 0) {
+            throw new AtLeastOneColumnToUpdateIsRequired();
+        }
+        int[] setColumns = new int[set.size()];
+        Object[] setValues = new Object[set.size()];
+        for (int i = 0; i < setColumns.length; i++) {
+            int column = columnOf(set.getFieldForPointer(i + 1));
+            Object value = set.getValueForPointer(i + 1);
+            if (value != null && !columnTypes[column].isInstance(value)) {
+                throw new DaobabException("Column %s holds %s, not a %s", columns.get(column).getColumn().getColumnName(),
+                        columnTypes[column].getName(), value.getClass().getName());
+            }
+            setColumns[i] = column;
+            setValues[i] = value;
+        }
+        return writing(() -> {
+            List<Integer> positions = select(query, 0);
+            for (int position : positions) {
+                Object[] row = store.readRow(position);
+                for (int i = 0; i < setColumns.length; i++) {
+                    row[setColumns[i]] = setValues[i];
+                }
+                store.replace(position, row);
+            }
+            return positions.size();
+        });
+    }
+
 
     @Override
     public List<Entity> getTables() {

@@ -7,6 +7,7 @@ import io.daobab.target.buffer.nonheap.memory.RowPages;
 import io.daobab.target.buffer.nonheap.memory.ValuePages;
 
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -87,7 +88,56 @@ final class RowStore {
     void add(Object[] row) {
         int slot = freeCount > 0 ? freeSlots[--freeCount] : nextSlot++;
         rows.ensureSlot(slot);
-        long base = rows.rowAddress(slot);
+        writeRow(rows.rowAddress(slot), row);
+        if (size == slots.length) {
+            slots = Arrays.copyOf(slots, size * 2);
+        }
+        slots[size++] = slot;
+    }
+
+    /**
+     * Replaces the values of the row at the position (checked by {@link #mismatchedColumn} first): the row keeps its
+     * position.
+     */
+    void replace(int position, Object[] row) {
+        long base = rows.rowAddress(slots[Objects.checkIndex(position, size)]);
+        releaseValues(base);
+        writeRow(base, row);
+        compactIfWasteful();
+    }
+
+    /**
+     * Removes the row at the position: the rows after it move one position down.
+     */
+    void remove(int position) {
+        Objects.checkIndex(position, size);
+        int slot = slots[position];
+        releaseValues(rows.rowAddress(slot));
+        System.arraycopy(slots, position + 1, slots, position, size - position - 1);
+        size--;
+        freeSlot(slot);
+        compactIfWasteful();
+    }
+
+    /**
+     * Removes the rows at the positions, in one pass: the rows left keep their order and move down.
+     */
+    void removeAll(BitSet positions) {
+        int kept = 0;
+        for (int position = 0; position < size; position++) {
+            int slot = slots[position];
+            if (positions.get(position)) {
+                releaseValues(rows.rowAddress(slot));
+                freeSlot(slot);
+            } else {
+                slots[kept++] = slot;
+            }
+        }
+        size = kept;
+        compactIfWasteful();
+    }
+
+    private void writeRow(long base, Object[] row) {
         int nullBytes = (fields.length + 7) >>> 3;
         for (int b = 0; b < nullBytes; b++) {
             byte nulls = 0;
@@ -103,35 +153,29 @@ final class RowStore {
                 fields[column].write(this, base, row[column]);
             }
         }
-        if (size == slots.length) {
-            slots = Arrays.copyOf(slots, size * 2);
-        }
-        slots[size++] = slot;
     }
 
     /**
-     * Removes the row at the position: the rows after it move one position down.
+     * Counts the variable-width values of the row as dead bytes (the row is removed or rewritten).
      */
-    void remove(int position) {
-        Objects.checkIndex(position, size);
-        int slot = slots[position];
-        if (hasVariableFields) {
-            long base = rows.rowAddress(slot);
-            for (int column = 0; column < fields.length; column++) {
-                if (fields[column] instanceof Variable variable && !isNull(base, column)) {
-                    int length = rows.getInt(base + variable.offset() + 8);
-                    liveValueBytes -= length;
-                    deadValueBytes += length;
-                }
+    private void releaseValues(long base) {
+        if (!hasVariableFields) {
+            return;
+        }
+        for (int column = 0; column < fields.length; column++) {
+            if (fields[column] instanceof Variable variable && !isNull(base, column)) {
+                int length = rows.getInt(base + variable.offset() + 8);
+                liveValueBytes -= length;
+                deadValueBytes += length;
             }
         }
-        System.arraycopy(slots, position + 1, slots, position, size - position - 1);
-        size--;
+    }
+
+    private void freeSlot(int slot) {
         if (freeCount == freeSlots.length) {
             freeSlots = Arrays.copyOf(freeSlots, freeCount * 2);
         }
         freeSlots[freeCount++] = slot;
-        compactIfWasteful();
     }
 
     /**

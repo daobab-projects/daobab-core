@@ -55,8 +55,10 @@ public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E
             idgeneratorType = pk.getIdGeneratorType();
             if (SEQUENCE.equals(idgeneratorType)) {
                 setSequenceName(pk.getSequenceName());
-            } else if (GENERATOR.equals(idgeneratorType)) {
+            } else if (GENERATOR.equals(idgeneratorType) && pk.getId() == null) {
+                //an entity is immutable: the one with the generated key is the entity of the insert
                 entity = (E) pk.colID().setValue((RelatedTo) entity, target.getPrimaryKeyGenerator(pk).generateId(target));
+                setEntity(entity);
             }
 
             setIdGenerator(idgeneratorType);

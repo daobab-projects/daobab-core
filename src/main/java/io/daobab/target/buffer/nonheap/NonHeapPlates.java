@@ -65,6 +65,21 @@ public class NonHeapPlates extends NonHeapBuffer<Plate> {
         return plates.getFirst();
     }
 
+    /**
+     * A plate of the entity's values of the buffer's columns: an entity of none of them is refused.
+     */
+    @Override
+    protected Plate rowToInsert(Entity entity) {
+        Plate plate = new Plate(entity);
+        boolean related = columns.stream().anyMatch(c -> plate.fields().stream()
+                .anyMatch(f -> c.getColumn().equalsFieldAndEntity(f)));
+        if (!related) {
+            throw new DaobabException("A buffer of the columns %s cannot hold %s", columns.stream()
+                    .map(c -> c.getColumn().getColumnName()).toList(), entity.getClass().getName());
+        }
+        return plate;
+    }
+
     @Override
     protected Object[] valuesOf(Plate plate) {
         Object[] values = new Object[columns.size()];

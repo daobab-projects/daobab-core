@@ -121,6 +121,15 @@ public class NonHeapEntities<E extends Entity> extends NonHeapBuffer<E> implemen
         return values;
     }
 
+    /**
+     * The entity itself (one of another class is refused by {@link #addAll}).
+     */
+    @SuppressWarnings("unchecked")
+    @Override
+    protected E rowToInsert(Entity entity) {
+        return (E) entity;
+    }
+
     @Override
     protected E rowOf(Object[] values) {
         Map<String, Object> parameters = new HashMap<>((int) (values.length / 0.75f) + 1);
