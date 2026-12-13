@@ -54,13 +54,13 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private List<E> finalFilter(List<E> entities, Query<E, ?, ?> query, List<Integer> skipSteps, int maxRows) {
+    private List<E> finalFilter(List<E> entities, Query<E, ?, ?> query, List<Integer> skipSteps, int maxRows, boolean limited) {
         int counter = 0;
 
         List<E> rv = new ArrayList<>();
         Where wrapper = query.getWhereWrapper();
         boolean unordered = query.getOrderBy() == null;
-        boolean useLimit = unordered && (query.getLimit() != null || maxRows > 0);
+        boolean useLimit = limited && unordered && (query.getLimit() != null || maxRows > 0);
         boolean useWhere = wrapper != null;
 
         int offset = !useLimit || query.getLimit() == null ? 0 : query.getLimit().getOffset();
@@ -143,8 +143,20 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
      * @param maxRows at most this many rows, taken from the query's offset on (applied only to a query without an
      *                ORDER BY, which needs every matching row to be sorted first), {@code 0} or less for no cap
      */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     public List<E> filter(Query<E, ?, ?> query, int maxRows) {
+        return filter(query, maxRows, true);
+    }
+
+    /**
+     * Every element matching the query's WHERE: its LIMIT is not applied - the rows an aggregate (a count, a sum...)
+     * is computed of, the LIMIT applying to the result of the aggregate.
+     */
+    public List<E> filterWhere(Query<E, ?, ?> query) {
+        return filter(query, 0, false);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private List<E> filter(Query<E, ?, ?> query, int maxRows, boolean limited) {
         refreshIndexes();
         Where wrapper = query.getWhereWrapper();
 
@@ -152,7 +164,7 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
         //A NOT clause is left to the predicates too: the index's negative filter has no NOT EQ, NOT IN or LIKE (it
         //returned null) and counts the nulls in, which a NOT does not match
         if (indexRepository.isEmpty() || wrapper == null || NOT.equals(wrapper.getRelationBetweenExpressions())) {
-            return finalFilter(entities, query, Collections.emptyList(), maxRows);
+            return finalFilter(entities, query, Collections.emptyList(), maxRows, limited);
         }
 
         if (OR.equals(wrapper.getRelationBetweenExpressions())) {
@@ -166,7 +178,7 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
             }
 
             if (!allOr) {
-                return finalFilter(entities, query, Collections.emptyList(), maxRows);
+                return finalFilter(entities, query, Collections.emptyList(), maxRows, limited);
             }
         }
 
@@ -176,11 +188,11 @@ public abstract class EntitiesBufferIndexed<E extends Entity> extends ListProxy<
             //no condition was answered from an index (only the numeric ones may be): the empty result means "not
             //filtered yet", not "nothing matches". It used to be taken for the latter, so on an indexed buffer a query
             //without a numeric condition found nothing
-            return finalFilter(entities, query, Collections.emptyList(), maxRows);
+            return finalFilter(entities, query, Collections.emptyList(), maxRows, limited);
         }
 
         //if there is some result as a set of PK, we have to convert it to whole entities with eventual limit
-        return finalFilter(resultWrapper.getEntities(), query, resultWrapper.getSkipSteps(), maxRows);
+        return finalFilter(resultWrapper.getEntities(), query, resultWrapper.getSkipSteps(), maxRows, limited);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

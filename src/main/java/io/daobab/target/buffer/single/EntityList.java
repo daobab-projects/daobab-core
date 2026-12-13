@@ -38,6 +38,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.locks.Lock;
@@ -131,20 +132,37 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
     @SuppressWarnings({"unchecked"})
     private Plates resultPlates(BufferQueryPlate query, int maxRows) {
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        int rowCap = query.getFunctionMap().isEmpty() ? maxRows : 0;
-        EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query, rowCap), (Class<E>) query.getEntityClass());
-
-        if (matched.isEmpty()) {
-            if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
-            return new PlateBuffer();
+        Plates results;
+        if (query.getFunctionMap().isEmpty()) {
+            EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query, maxRows), (Class<E>) query.getEntityClass());
+            if (matched.isEmpty()) {
+                if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
+                return new PlateBuffer();
+            }
+            results = new PlateBuffer(matched).orderAndLimit(query).sanitise(query.getFields());
+        } else {
+            results = functionPlates(query, query.getFunctionMap()).sanitise(query.getFields());
         }
-
-        Plates results = new BufferFunctionManager().applyFunctions(new PlateBuffer(matched), query.getFunctionMap())
-                .orderAndLimit(query)
-                .sanitise(query.getFields());
 
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, results.size());
         return results;
+    }
+
+    /**
+     * The rows of the query's functions, ordered and cut by its ORDER BY and LIMIT. An aggregate (a count, a sum...)
+     * is computed of every row of the WHERE and the LIMIT cuts its result - it used to cut the rows it was computed
+     * of; a function of each row (an upper...) is computed of the rows the LIMIT leaves.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Plates functionPlates(Query query, Map<Integer, ColumnFunction<?, ?, ?, ?>> functions) {
+        BufferFunctionManager manager = new BufferFunctionManager();
+        if (manager.aggregates(functions)) {
+            Entities<E> rows = new EntityList<>((List<E>) filterWhere(query), entityClazz);
+            Plates results = manager.applyFunctions(new PlateBuffer(rows), functions);
+            return BufferFunctionManager.ordered(results, query);
+        }
+        Entities<E> rows = new EntityList<>((List<E>) filter(query), entityClazz);
+        return manager.applyFunctions(new PlateBuffer(rows), functions).orderAndLimit(query);
     }
 
     private Plate readPlateFromBuffer(BufferQueryPlate query) {
@@ -192,12 +210,15 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private <F> List<F> functionResults(BufferQueryField<E, F> query) {
-        EntityList<E> matched = new EntityList<>(filter((Query<E, ?, ?>) query), (Class<E>) query.getEntityClass());
-
-        Plates firstResults = new PlateBuffer(matched);
-
-        firstResults = new BufferFunctionManager().applyFunctions(firstResults, query.getFunctionMap());
-        firstResults = firstResults.orderAndLimit(query);
+        ColumnFunction<?, ?, ?, ?> count = BufferFunctionManager.plainCount(query, query.getFunctionMap());
+        if (count != null) {
+            //the matching entities counted as they are, not turned into plates first
+            Column counted = count.getFinalColumn();
+            List<E> rows = filterWhere((Query<E, ?, ?>) query);
+            long result = counted == null ? rows.size() : rows.stream().filter(e -> counted.getValue((RelatedTo) e) != null).count();
+            return BufferFunctionManager.countResult(query, result);
+        }
+        Plates firstResults = functionPlates(query, query.getFunctionMap());
         firstResults = firstResults.sanitise(query.getFields());
 
         ColumnFunction<?, F, ?, ?> firstColumn = (ColumnFunction<?, F, ?, ?>) query.getFunctionMap().get(0);

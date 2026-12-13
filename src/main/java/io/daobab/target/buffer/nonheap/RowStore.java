@@ -187,6 +187,13 @@ final class RowStore {
     }
 
     /**
+     * Whether the column of the row at the position is null (its value is not read).
+     */
+    boolean isNull(int position, int column) {
+        return isNull(rows.rowAddress(slots[Objects.checkIndex(position, size)]), column);
+    }
+
+    /**
      * The values of the row at the position, by column.
      */
     Object[] readRow(int position) {

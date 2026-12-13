@@ -2,6 +2,8 @@ package io.daobab.target.buffer.function;
 
 import io.daobab.error.DaobabException;
 import io.daobab.model.Plate;
+import io.daobab.query.base.Query;
+import io.daobab.statement.condition.Limit;
 import io.daobab.statement.function.dictionary.DictFunctionBuffer;
 import io.daobab.statement.function.type.ColumnFunction;
 import io.daobab.target.buffer.function.command.*;
@@ -31,6 +33,66 @@ public class BufferFunctionManager extends HashMap<String, BufferFunction> imple
     /**
      * Registers the supported in-memory buffer functions.
      */
+    /**
+     * The count of a query whose only result is a count - {@code count(entity)} or {@code count(column)}, without a
+     * group by, a having or an offset - or {@code null} for any other query. Such a count is the number of the
+     * matching rows (with a value of the column): a buffer counts them without turning them into plates first.
+     */
+    public static ColumnFunction<?, ?, ?, ?> plainCount(Query<?, ?, ?> query, Map<Integer, ColumnFunction<?, ?, ?, ?>> functions) {
+        if (functions == null || functions.size() != 1 || query.getFields().size() != 1) {
+            return null;
+        }
+        ColumnFunction<?, ?, ?, ?> function = functions.values().iterator().next();
+        if (!DictFunctionBuffer.COUNT.equals(function.getMode())
+                || (query.getGroupBy() != null && !query.getGroupBy().isEmpty())
+                || query.getHavingWrapper() != null) {
+            return null;
+        }
+        return function;
+    }
+
+    /**
+     * The result of a count: its one row, or none when the query's offset skips it.
+     */
+    @SuppressWarnings("unchecked")
+    public static <F> List<F> countResult(Query<?, ?, ?> query, long count) {
+        return skipsTheOnlyRow(query) ? new ArrayList<>() : new ArrayList<>(List.of((F) (Long) count));
+    }
+
+    /**
+     * Whether the query's functions aggregate the rows (a count, a sum, a max...) into one row of the result.
+     */
+    public boolean aggregates(Map<Integer, ColumnFunction<?, ?, ?, ?>> functions) {
+        for (ColumnFunction<?, ?, ?, ?> function : functions.values()) {
+            BufferFunction<?> bufferFunction = get(function.getMode());
+            if (bufferFunction != null && FunctionType.AGGREGATED.equals(bufferFunction.getType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The rows of the functions' result ordered and cut by the query's ORDER BY and LIMIT. The rows of an aggregate
+     * are one: an offset skips it, as in SQL.
+     */
+    public static Plates ordered(Plates results, Query<?, ?, ?> query) {
+        if (query.getOrderBy() != null) {
+            return results.orderAndLimit(query);
+        }
+        Limit limit = query.getLimit();
+        if (limit == null) {
+            return results;
+        }
+        int from = Math.min(limit.getOffset(), results.size());
+        int to = limit.getLimit() > 0 ? (int) Math.min((long) from + limit.getLimit(), results.size()) : results.size();
+        return new PlateBuffer(new ArrayList<>(results.subList(from, to)));
+    }
+
+    private static boolean skipsTheOnlyRow(Query<?, ?, ?> query) {
+        return query.getLimit() != null && query.getLimit().getOffset() > 0;
+    }
+
     public BufferFunctionManager() {
         put(DictFunctionBuffer.LENGTH, new Length());
         put(DictFunctionBuffer.COUNT, new Count());

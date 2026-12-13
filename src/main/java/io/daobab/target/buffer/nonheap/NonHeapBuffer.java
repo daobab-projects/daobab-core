@@ -475,14 +475,36 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
     }
 
     /**
+     * The count of the rows of the WHERE (with a value of the counted column): the rows are not read back.
+     */
+    private long count(Query<?, ?, ?> query, ColumnFunction<?, ?, ?, ?> count) {
+        return reading(() -> {
+            List<Integer> positions = matching(query.getWhereWrapper(), 0, Long.MAX_VALUE);
+            Column<?, ?, ?> counted = count.getFinalColumn();
+            if (counted == null) {
+                return (long) positions.size();
+            }
+            int column = columnOf(counted);
+            long values = 0;
+            for (int position : positions) {
+                if (!store.isNull(position, column)) {
+                    values++;
+                }
+            }
+            return values;
+        });
+    }
+
+    /**
      * The matched rows with the query's functions (aggregates...) applied, then ordered, cut and narrowed to its
      * fields - as the heap buffers do it. The functions see every row of the WHERE: the LIMIT applies to their result.
      */
     @SuppressWarnings({"rawtypes", "unchecked"})
     private Plates functionResults(Query<?, ?, ?> query, Map<Integer, ColumnFunction<?, ?, ?, ?>> functions, List<TableColumn> fields) {
         List<R> matched = reading(() -> rowsAt(matching(query.getWhereWrapper(), 0, Long.MAX_VALUE)));
-        return new BufferFunctionManager().applyFunctions(platesOf(matched), functions)
-                .orderAndLimit((Query) query)
+        //an aggregate gives one row, which the LIMIT cuts; the rows of a function of each row are cut by it too
+        //(without an ORDER BY the LIMIT was not applied at all)
+        return BufferFunctionManager.ordered(new BufferFunctionManager().applyFunctions(platesOf(matched), functions), query)
                 .sanitise(fields);
     }
 
@@ -501,6 +523,10 @@ public abstract class NonHeapBuffer<R> extends BaseTarget implements BufferQuery
     @SuppressWarnings({"rawtypes", "unchecked"})
     private <E extends Entity, F> List<F> readFieldList(BufferQueryField<E, F> query, int maxRows) {
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
+        ColumnFunction<?, ?, ?, ?> count = BufferFunctionManager.plainCount(query, query.getFunctionMap());
+        if (count != null) {
+            return BufferFunctionManager.countResult(query, count(query, count));
+        }
         if (!query.getFunctionMap().isEmpty()) {
             ColumnFunction<?, F, ?, ?> function = (ColumnFunction<?, F, ?, ?>) query.getFunctionMap().get(0);
             List<F> values = new ArrayList<>();
