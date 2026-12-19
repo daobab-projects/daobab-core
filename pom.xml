@@ -45,6 +45,8 @@
 
     <scm>
         <url>https://github.com/daobab-projects/daobab-core</url>
+        <connection>scm:git:https://github.com/daobab-projects/daobab-core.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/daobab-projects/daobab-core.git</developerConnection>
         <tag>HEAD</tag>
     </scm>
 
@@ -279,6 +281,10 @@
                 </plugins>
             </build>
         </profile>
+        <!-- Publishing to Maven Central (maintainer only). Everyone else just runs 'mvn install': it builds the jar,
+             sources and javadoc without GPG or any credentials.
+             Release: mvn clean deploy -Prelease  (interactively, without -B, so gpg can ask for the key passphrase)
+             Needs: the signing key in GPG and a Central Portal user token in ~/.m2/settings.xml, server id 'central'. -->
         <profile>
             <id>release</id>
             <build>
@@ -324,6 +330,9 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-gpg-plugin</artifactId>
                         <version>3.2.8</version>
+                        <!-- Run it interactively (no -B): in batch mode, without a passphrase given, the plugin passes
+                             "pinentry-mode error" and gpg cannot ask for the key passphrase ("signing failed: No
+                             pinentry"). For a batch build supply the passphrase in the MAVEN_GPG_PASSPHRASE variable. -->
                         <executions>
                             <execution>
                                 <id>sign-artifacts</id>
