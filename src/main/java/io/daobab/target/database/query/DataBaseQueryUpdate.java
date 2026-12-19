@@ -16,6 +16,10 @@ import static io.daobab.statement.where.WhereAnd.and;
 
 
 /**
+ * An {@code UPDATE} statement; nothing is sent until {@link #execute()}. A where clause is required - an
+ * update without one is refused rather than applied to the whole table.
+ *
+ * @param <E> the updated entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class DataBaseQueryUpdate<E extends Entity> extends DataBaseQueryBase<E, DataBaseQueryUpdate<E>> implements ParserGeneral {
@@ -75,18 +79,26 @@ public final class DataBaseQueryUpdate<E extends Entity> extends DataBaseQueryBa
         setEntity((E) setFields.getFieldForPointer(1).getInstance());
     }
 
+    /**
+     * Runs the update, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the number of updated rows
+     */
     public Integer execute(boolean transaction) {
         return getTarget().update(this, transaction);
     }
 
+    /** Runs the update under the given {@link Propagation}; returns the number of updated rows. */
     public Integer execute(Propagation propagation) {
         return getTarget().update(this, propagation);
     }
 
+    /** Runs the update ({@link Propagation#REQUIRED}); returns the number of updated rows. */
     public Integer execute() {
         return getTarget().update(this, Propagation.REQUIRED);
     }
 
+    /** The SQL this update renders to. */
     public String getSQLQuery(QueryResolverTransmitter target) {
         return target.toUpdateSqlQuery(this).getQuery().toString();
     }
@@ -95,6 +107,7 @@ public final class DataBaseQueryUpdate<E extends Entity> extends DataBaseQueryBa
         return setFields;
     }
 
+    /** Sets the updated columns and values, replacing those set before. */
     public DataBaseQueryUpdate<E> set(SetFields setFields) {
         this.setFields = setFields;
         return this;

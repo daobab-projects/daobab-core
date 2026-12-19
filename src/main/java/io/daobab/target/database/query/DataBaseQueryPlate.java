@@ -18,6 +18,9 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
+ * A select of several columns; each result row is a {@link Plate}, readable also as an entity, a record or a
+ * {@link FlatPlate}.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings("unused")
@@ -79,6 +82,7 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
         setSingleEntity(entities.size() == 1);
     }
 
+    /** Runs the query, flattening every row into a {@link FlatPlate} (values by field name). */
     public FieldsProvider<FlatPlate> flat() {
         return map2(Plate::toFlat);
     }
@@ -113,6 +117,7 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
         return Optional.ofNullable(getTarget().readPlate(modifyQuery(this)));
     }
 
+    /** Runs the query, reading every row into an entity of {@code clazz}; columns not selected stay {@code null}. */
     public <M extends Entity> List<M> findManyAs(Class<M> clazz) {
         return findMany()
                 .stream()
@@ -120,6 +125,7 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
                 .collect(Collectors.toList());
     }
 
+    /** Like {@link #findManyAs(Class)}, for the first row only; {@code null} when there is none. */
     public <M extends Entity> M findOneAs(Class<M> clazz) {
         return findFirst().map(p -> p.toEntity(clazz, getFields())).orElse(null);
     }

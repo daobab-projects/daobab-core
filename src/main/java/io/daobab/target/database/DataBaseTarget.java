@@ -24,6 +24,17 @@ import java.util.List;
 import java.util.UUID;
 
 /**
+ * The base of a database target. Extend it, supply the {@link DataSource} and the entities, then query through
+ * the inherited {@link QueryTarget} methods:
+ * <pre>{@code
+ * public class ShopDb extends DataBaseTarget implements ShopTables {
+ *     protected DataSource initDataSource() { return dataSource; }
+ *     protected List<Entity> initTables()   { return List.of(tabCustomer, tabOrder); }
+ * }
+ * }</pre>
+ * The data source is opened lazily, on first use; the database type is then detected and its date converter
+ * chosen.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public abstract class DataBaseTarget extends BaseTarget implements DataBaseTargetLogic, MetaDataTables, FrozenQueryBufferProvider {
@@ -59,14 +70,17 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return sql;
     }
 
+    /** Logs every executed SQL when enabled. */
     @Override
     public void setShowSql(boolean enable) {
         this.sql = enable;
     }
 
 
+    /** Supplies the data source; called once, on first use. */
     protected abstract DataSource initDataSource();
 
+    /** Supplies the entities (tables) this target serves; called once, on first use. */
     protected abstract List<Entity> initTables();
 
     @Override
@@ -127,11 +141,16 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return dataSource;
     }
 
+    /**
+     * Sets the data source directly, instead of {@link #initDataSource()}. The database detection that
+     * {@link #getDataSource()} runs on first use is then skipped.
+     */
     public void setDataSource(DataSource dataSource) {
         this.dataSource = dataSource;
     }
 
 
+    /** The database product name as reported by the JDBC driver (connects first, if needed). */
     public String getDataBaseProductName() {
         if (dataBaseProductName == null) {
             getDataSource();
@@ -170,6 +189,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         this.schemaName = schemaName;
     }
 
+    /** The database's own metadata (tables, columns, ...), queryable like any other target. */
     public MetaData getMetaData() {
         if (metaData == null) {
             try {
@@ -181,6 +201,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return metaData;
     }
 
+    /** The database metadata of the column (type, size, nullability, ...), or {@code null}. */
     public MetaColumn getMetaDataForColumn(Column<?, ?, ?> column) {
         if (column == null) throw new MandatoryColumn();
         return getMetaData().select(tabMetaColumn).where(new WhereAnd()
@@ -189,6 +210,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
                 .findOne();
     }
 
+    /** The database metadata of the entity's table, or {@code null}. */
     public <E extends Entity> MetaTable getMetaDataForTable(E entity) {
         if (entity == null) throw new MandatoryEntity();
         return getMetaData().select(tabMetaTable)
@@ -219,6 +241,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return databaseDateConverter;
     }
 
+    /** Overrides the date/time conversion chosen from the detected database type. */
     public void setDatabaseDateConverter(DatabaseDateConverter databaseDateConverter) {
         this.databaseDateConverter = databaseDateConverter;
     }

@@ -30,16 +30,22 @@ public @interface DaobabColumn {
      */
     boolean primaryKey() default false;
 
+    /** Column size (e.g. the length of a text column); {@code 0} = unspecified. */
     int size() default 0;
 
+    /** Total digits of a decimal column; {@code 0} = unspecified. */
     int precision() default 0;
 
+    /** Digits after the decimal point; {@code 0} = unspecified. */
     int scale() default 0;
 
+    /** Whether the column is declared {@code NOT NULL}. */
     boolean notNull() default false;
 
+    /** Whether the column's values are unique. */
     boolean unique() default false;
 
+    /** Whether the column is a large object (BLOB/CLOB). */
     boolean lob() default false;
 
     /**

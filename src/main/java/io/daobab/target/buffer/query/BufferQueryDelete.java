@@ -13,6 +13,9 @@ import java.util.Map;
 
 
 /**
+ * A delete from an in-memory target; nothing changes until {@link #execute()}.
+ *
+ * @param <E> the entity whose rows are deleted
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryDelete<E extends Entity> extends BufferQueryBase<E, BufferQueryDelete<E>> {
@@ -40,14 +43,21 @@ public final class BufferQueryDelete<E extends Entity> extends BufferQueryBase<E
         setFields(Collections.singletonList(getInfoColumn(column)));
     }
 
+    /**
+     * Runs the delete, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the number of deleted rows
+     */
     public int execute(boolean transaction) {
         return getTarget().delete(this, transaction);
     }
 
+    /** Runs the delete under the given {@link Propagation}. */
     public int execute(Propagation propagation) {
         return getTarget().delete(this, propagation);
     }
 
+    /** Runs the delete; returns the number of deleted rows. */
     public int execute() {
         return getTarget().delete(this, Propagation.REQUIRED);
     }

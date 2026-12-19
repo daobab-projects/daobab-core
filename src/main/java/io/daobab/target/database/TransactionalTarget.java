@@ -45,20 +45,35 @@ public interface TransactionalTarget extends Target, QueryDataBaseHandler {
     }
 
     //TODO: wywal database na rzecz czysciocha
+    /** Opens a transaction; run queries on the returned target and finish with {@code commit()} or {@code rollback()}. */
     default OpenTransactionDataBaseTargetImpl beginTransaction() {
         //DataBaseTargetLogic is all the transaction needs (it is the constructor parameter too); casting to the
         //DataBaseTarget class would fail for any other implementation of that interface
         return new OpenTransactionDataBaseTargetImpl((DataBaseTargetLogic) this);
     }
 
+    /**
+     * {@link #wrapTransaction(Function)} on the common fork-join pool. Fire and forget: the result and any
+     * failure are not reported back to the caller.
+     */
     default <R> void wrapTransactionAsynch(Function<OpenTransactionDataBaseTargetImpl, ? extends R> consumer) {
         CompletableFuture.runAsync(() -> wrapTransaction(consumer));
     }
 
+    /** Like {@link #wrapTransactionAsynch(Function)}, on the given executor. */
     default <R> void wrapTransactionAsynch(Function<OpenTransactionDataBaseTargetImpl, ? extends R> consumer, Executor executor) {
         CompletableFuture.runAsync(() -> wrapTransaction(consumer), executor);
     }
 
+    /**
+     * Runs the work in a new transaction: commits when it returns, rolls back when it throws.
+     * <pre>{@code
+     * db.wrapTransaction(tx -> tx.insert(order).execute());
+     * }</pre>
+     *
+     * @return whatever the work returned
+     * @throws DaobabException wrapping the failure, after the rollback
+     */
     default <R> R wrapTransaction(Function<OpenTransactionDataBaseTargetImpl, ? extends R> consumer) {
 
         OpenTransactionDataBaseTargetImpl otx = beginTransaction();

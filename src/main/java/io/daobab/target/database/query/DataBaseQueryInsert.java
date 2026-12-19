@@ -18,6 +18,9 @@ import static io.daobab.model.IdGeneratorType.*;
 
 
 /**
+ * An {@code INSERT} (or {@code REPLACE}) statement; nothing is sent until {@link #execute()}.
+ *
+ * @param <E> the inserted entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBase<E, DataBaseQueryInsert<E>> {
@@ -153,6 +156,7 @@ public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBa
     }
 
 
+    /** Turns this into {@code INSERT ... SELECT}: the rows come from the query, which must use the same target. */
     public DataBaseQueryInsert<E> select(Query<?, ?, ?> query) {
         if (query == null) {
             throw new MandatoryQuery();
@@ -174,19 +178,27 @@ public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBa
         return setFields;
     }
 
+    /** Sets the inserted columns and values, replacing those set before. */
     public DataBaseQueryInsert<E> set(SetFields setFields) {
         this.setFields = setFields;
         return this;
     }
 
+    /**
+     * Runs the insert, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the inserted entity, carrying the generated primary key (if any)
+     */
     public E execute(boolean transaction) {
         return getTarget().insert(this, transaction);
     }
 
+    /** Runs the insert under the given {@link Propagation}. */
     public E execute(Propagation propagation) {
         return getTarget().insert(this, propagation);
     }
 
+    /** Runs the insert ({@link Propagation#REQUIRED}); returns the entity with its generated key (if any). */
     public E execute() {
         return getTarget().insert(this, Propagation.REQUIRED);
     }
@@ -300,6 +312,7 @@ public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBa
         return QueryType.ENTITY;
     }
 
+    /** MySQL {@code ON DUPLICATE KEY UPDATE}: on a key collision the existing row gets these values instead. */
     public DataBaseQueryInsert<E> onDuplicateKeyUpdate(SetFields fields) {
         this.onDuplicateKeyUpdate = fields;
         return this;

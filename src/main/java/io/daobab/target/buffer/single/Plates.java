@@ -13,32 +13,41 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Provides cached (in memory) entities
+ * A list of {@link Plate} rows - the result of a multi-column query - that can itself be queried again in memory.
  *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public interface Plates extends Serializable, List<Plate>, Cloneable, JsonProvider, BufferQueryTarget {
 
+    /** These rows. */
     Plates findMany();
 
+    /** The first row. */
     Optional<Plate> findFirst();
 
+    /** Builds indexes on the columns, speeding up the following in-memory queries. */
     Plates calculateIndexes();
 
+    /** Masks every row down to the given columns. */
     Plates sanitise(List<TableColumn> tableColumns);
 
+    /** The number of rows. */
     long countAny();
 
+    /** Whether there is any row. */
     default boolean exists() {
         return findFirst().isPresent();
     }
 
+    /** The first row, or {@code null} when empty. */
     default Plate findOne() {
         return findFirst().orElse(null);
     }
 
+    /** Another {@code Plates} over the same content; use {@link #clone()} for an independent list. */
     Plates copy();
 
+    /** An independent copy of the list (the rows themselves are shared). */
     Plates clone();
 
     Plates orderAndLimit(Query<?, ?, ?> query);

@@ -8,6 +8,12 @@ import io.daobab.target.Target;
 
 import static io.daobab.transaction.TransactionIndicator.*;
 
+/**
+ * How a statement relates to a transaction already open on the target - the same meaning as Spring's
+ * propagation levels. Pass it to {@code execute(Propagation)}; the plain {@code execute()} uses {@link #REQUIRED}.
+ *
+ * @author Klaudiusz Wojtkowiak, (C) Elephant Software
+ */
 public enum Propagation {
 
     /**
@@ -61,6 +67,12 @@ public enum Propagation {
      */
     SUPPORTS;
 
+    /**
+     * How a statement with this propagation runs on {@code target}, given whether a transaction is open there.
+     *
+     * @throws TransactionClosedException for {@link #MANDATORY} without a transaction
+     * @throws TransactionNotAllowerForPropagationNever for {@link #NEVER} inside one
+     */
     public TransactionIndicator mayBeProceeded(Target target) {
         if (target == null) {
             throw new MandatoryTargetException();

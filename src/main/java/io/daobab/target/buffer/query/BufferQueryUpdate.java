@@ -15,6 +15,9 @@ import static io.daobab.statement.where.WhereAnd.and;
 
 
 /**
+ * An update of an in-memory target; nothing changes until {@link #execute()}.
+ *
+ * @param <E> the updated entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E, BufferQueryUpdate<E>> implements ParserGeneral {
@@ -76,14 +79,21 @@ public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E
         setEntity((E) setFields.getFieldForPointer(1).getInstance());
     }
 
+    /**
+     * Runs the update, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the number of updated rows
+     */
     public Integer execute(boolean transaction) {
         return getTarget().update(this, transaction);
     }
 
+    /** Runs the update under the given {@link Propagation}. */
     public Integer execute(Propagation propagation) {
         return getTarget().update(this, propagation);
     }
 
+    /** Runs the update; returns the number of updated rows. */
     public Integer execute() {
         return getTarget().update(this, Propagation.REQUIRED);
     }

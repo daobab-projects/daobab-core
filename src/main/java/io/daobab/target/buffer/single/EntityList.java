@@ -49,9 +49,16 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
- * Buffered Entity collection.
+ * An in-memory list of entities that is also a query target: the same select / insert / update / delete API as
+ * a database, answered from the list (optionally indexed, see {@link #calculateIndexes()}). Inserts, updates and
+ * deletes made through that API take a write lock; queries and the plain {@link List} methods take none - wrap
+ * them in {@link #readLockDo} / {@link #writeLockDo} when other threads change the list.
+ * <pre>{@code
+ * EntityList<Customer> customers = new EntityList<>(loaded, Customer.class);
+ * customers.select(tabCustomer).whereEqual(tabCustomer.colActive(), true).findMany();
+ * }</pre>
  *
- * @param <E> - Entity class
+ * @param <E> the entity type
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> implements Entities<E>, StatisticCollectorProvider, StatisticProvider {
@@ -66,16 +73,19 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
 
     private transient StatisticCollector statistic;
 
+    /** Like {@link #EntityList(List, Class)}, taking the class from an entity instance. */
     @SuppressWarnings("unchecked")
     public EntityList(List<E> entities, E entityinstance) {
         this(entities, (Class<E>) entityinstance.getClass());
     }
 
+    /** Wraps the given list - it is not copied, so changes show in both. */
     public EntityList(List<E> entities, Class<E> entityClass) { //clear();
         super(entities);
         this.entityClazz = entityClass;
     }
 
+    /** An empty list. */
     public EntityList(Class<E> entityClass) {
         this(new ArrayList<>(), entityClass);
     }
@@ -467,6 +477,7 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         }
     }
 
+    /** Runs the function under the list's write lock - for several changes made atomically. */
     public EntityList<E> writeLockDo(UnaryOperator<EntityList<E>> function) {
         writeLock.lock();
         try {
@@ -476,6 +487,7 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
         }
     }
 
+    /** Runs the function under the list's read lock - for a consistent view while reading. */
     public EntityList<E> readLockDo(UnaryOperator<EntityList<E>> function) {
         readLock.lock();
         try {

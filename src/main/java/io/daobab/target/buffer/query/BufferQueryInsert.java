@@ -17,6 +17,9 @@ import static io.daobab.model.IdGeneratorType.*;
 
 
 /**
+ * An insert into an in-memory target; nothing changes until {@link #execute()}.
+ *
+ * @param <E> the inserted entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E, BufferQueryInsert<E>> {
@@ -113,14 +116,21 @@ public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E
         return this;
     }
 
+    /**
+     * Runs the insert, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the inserted entity, carrying the generated primary key (if any)
+     */
     public E execute(boolean transaction) {
         return getTarget().insert(this, transaction);
     }
 
+    /** Runs the insert under the given {@link Propagation}. */
     public E execute(Propagation propagation) {
         return getTarget().insert(this, propagation);
     }
 
+    /** Runs the insert; returns the inserted entity, carrying the generated primary key (if any). */
     public E execute() {
         return getTarget().insert(this, Propagation.REQUIRED);
     }
