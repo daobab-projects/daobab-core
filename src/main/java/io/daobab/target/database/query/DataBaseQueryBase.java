@@ -26,6 +26,7 @@ import io.daobab.target.database.QueryTarget;
 import io.daobab.target.database.query.base.DataBaseQueryHaving;
 import io.daobab.target.database.query.base.DataBaseQueryLimit;
 import io.daobab.target.database.query.base.DataBaseQueryWhere;
+import io.daobab.target.statistic.StatisticCollectorProvider;
 import org.slf4j.Logger;
 
 import java.util.*;
@@ -33,6 +34,11 @@ import java.util.function.UnaryOperator;
 
 
 /**
+ * The common part of the database queries: where, joins, order, limit, group by and having (from the
+ * {@code Query...} mix-ins) plus the helpers below.
+ *
+ * @param <E> the queried entity
+ * @param <Q> the concrete query type, returned by every builder method
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
@@ -91,6 +97,7 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         this.setOperatorList.add(union);
     }
 
+    /** Applies {@code logicIf} or {@code logicElse} to the query, keeping the chain fluent. */
     public Q doIfElse(boolean active, UnaryOperator<Q> logicIf, UnaryOperator<Q> logicElse) {
         if (active) {
             return logicIf.apply((Q) this);
@@ -99,6 +106,12 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         }
     }
 
+    /**
+     * Applies {@code logic} only when {@code active} - an optional condition without breaking the chain:
+     * <pre>{@code
+     * db.select(tabCustomer).doIf(name != null, q -> q.whereEqual(tabCustomer.colLastName(), name)).findMany();
+     * }</pre>
+     */
     public Q doIf(boolean active, UnaryOperator<Q> logic) {
         if (active) return logic.apply((Q) this);
         return (Q) this;
@@ -130,7 +143,6 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         storage.registerIdentifiers(getEntityName());
         setIdentifierStorage(storage);
     }
-
 
     protected void init(QueryTarget target, Entity entity) {
         if (target == null) throw new MandatoryTargetException();
@@ -232,7 +244,11 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
     }
 
     public Q orderBy(Order orderBy) {
-        this.orderBy = orderBy;
+        //each call orders by its columns after those of the calls before (it replaced them); the Order given is
+        //not changed, so it may serve other queries too
+        if (orderBy != null) {
+            this.orderBy = this.orderBy == null ? orderBy : this.orderBy.then(orderBy);
+        }
         return (Q) this;
     }
 
@@ -248,11 +264,13 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
     public void handleException(String statement, Throwable t) {
         if (getTarget() == null) {
             t.printStackTrace();
+            return;
         }
         getTarget().getLog().error("Query: " + statement + " produces error. ", t);
     }
 
 
+    /** Logs this query's SQL when it runs (like {@code setShowSql(true)}, for one query). */
     public Q logQuery() {
         logQueryEnabled = true;
         return (Q) this;
@@ -276,6 +294,7 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         return !_groupBy.isEmpty() && getGroupByAlias() != null;
     }
 
+    /** Lets Daobab add the joins itself, from the tables the query uses and the shared key columns between them. */
     public Q smartJoins() {
         _calcJoins = true;
         return (Q) this;
@@ -367,6 +386,14 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         if (fields != null) {
             setFields(Marshaller.unMarshallColumns((Map<String, Object>) fields, target));
         }
+        //the order and limit used to be sent, but never read back: the remote query ran unordered and unlimited
+        if (order instanceof Map) {
+            orderBy(Order.fromRemote(target, (Map<String, Object>) order));
+        }
+        Object limit = rv.get(DictRemoteKey.LIMIT);
+        if (limit instanceof Map) {
+            setTempLimit(Limit.fromRemote((Map<String, Object>) limit));
+        }
 
 
         IdentifierStorage storage = new IdentifierStorage();
@@ -377,7 +404,9 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
     }
 
     protected <Q1 extends Query> Q1 modifyQuery(Q1 query) {
-        query.setIdentifier(UUID.randomUUID().toString());
+        if (getTarget() instanceof StatisticCollectorProvider && ((StatisticCollectorProvider) getTarget()).isStatisticCollectingEnabled()) {
+            query.setIdentifier(UUID.randomUUID().toString());
+        }
         if (query.getEntityClass() == null) return query;
 
         if (EnhancedEntity.class.isAssignableFrom(query.getEntityClass())) {
@@ -425,14 +454,15 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
             return new TableColumn(column);
         }
 
-        return target.getColumnsForTable(column.getInstance())
-                .stream()
-                .filter(tableColumn -> tableColumn.getColumn().equalsColumn(column))
-                .findFirst()
-                .orElse(null);
-
+        for (TableColumn tableColumn : target.getColumnsForTable(column.getInstance())) {
+            if (tableColumn.getColumn().equalsColumn(column)) {
+                return tableColumn;
+            }
+        }
+        return null;
     }
 
+    /** The SQL last sent to the database for this query, or {@code null} before it ran. */
     public String getSentQuery() {
         return sentQuery;
     }
@@ -441,15 +471,17 @@ public abstract class DataBaseQueryBase<E extends Entity, Q extends DataBaseQuer
         this.sentQuery = sentQuery;
     }
 
+    /** Sets the table the query starts {@code FROM}, when it is not the one of the first selected column. */
     public <E1 extends Entity> Q from(E1 entity) {
         if (entity == null) throw new MandatoryEntity();
-        setEntityName(target.getEntityName(entityClass));
         setEntityClass(entity.entityClass());
+        setEntityName(target.getEntityName(entity.entityClass()));
         setIdentifierStorage(new IdentifierStorage());
         getIdentifierStorage().registerIdentifiers(getEntityName());
         return (Q) this;
     }
 
+    /** The SQL this query renders to, without running it. */
     @SuppressWarnings("unused")
     public String toSqlQuery() {
         return getTarget().toSqlQuery(this);

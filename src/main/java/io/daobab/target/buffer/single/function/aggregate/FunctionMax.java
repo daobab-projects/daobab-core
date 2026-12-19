@@ -29,7 +29,7 @@ public class FunctionMax extends AggregateFunction {
                 .map(c -> new BigDecimal(c.toString()))
                 .collect(Collectors.toList());
 
-        BigDecimal rv = fields.stream().reduce(new BigDecimal(0), BigDecimal::max);
-        return String.valueOf(rv);
+        //no starting value: starting from 0 made the maximum of negative values 0; without any value it is null
+        return fields.stream().reduce(BigDecimal::max).map(String::valueOf).orElse(null);
     }
 }

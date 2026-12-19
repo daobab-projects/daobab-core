@@ -15,6 +15,9 @@ import java.util.stream.Collectors;
 
 
 /**
+ * A select of whole entities; run it with {@code findMany()} / {@code findOne()}.
+ *
+ * @param <E> the selected entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings("unused")
@@ -30,8 +33,7 @@ public final class DataBaseQueryEntity<E extends Entity> extends DataBaseQueryBa
 
     public DataBaseQueryEntity(QueryTarget target, E entity) {
         init(target, entity);
-        setFields(new ArrayList<>(target.getColumnsForTable(entity).size()));
-        target.getColumnsForTable(entity).forEach(e -> getFields().add(e));
+        setFields(new ArrayList<>(target.getColumnsForTable(entity)));
     }
 
 
@@ -62,10 +64,15 @@ public final class DataBaseQueryEntity<E extends Entity> extends DataBaseQueryBa
         return QueryType.ENTITY;
     }
 
+    /**
+     * Renders the SQL once, for repeated runs. Mark the variable values with {@code DaoParam.param(n)} and supply
+     * them on each run with {@code withParameters(...)}.
+     */
     public FrozenDataBaseQueryEntity<E> freezeQuery() {
         return new FrozenDataBaseQueryEntity<>(this);
     }
 
+    /** Leaves the columns out of the select (they stay {@code null}); the primary key is always read. */
     @SuppressWarnings({"java:S2175", "rawtypes", "unchecked"})
     public DataBaseQueryEntity<E> skip(Column<E, ?, ?>... columns) {
         if (columns == null || columns.length == 0) return this;
@@ -90,6 +97,7 @@ public final class DataBaseQueryEntity<E extends Entity> extends DataBaseQueryBa
         return this;
     }
 
+    /** Reads only these columns (plus the primary key); the others stay {@code null}. */
     @SuppressWarnings({"java:S2175", "rawtypes", "unchecked"})
     public DataBaseQueryEntity<E> only(Column<E, ?, ?>... columns) {
         if (columns == null || columns.length == 0) return this;

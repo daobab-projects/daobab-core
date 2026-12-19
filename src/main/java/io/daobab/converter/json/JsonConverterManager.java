@@ -11,21 +11,37 @@ import io.daobab.model.Plate;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URI;
 import java.net.URL;
+import java.sql.SQLXML;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
+/**
+ * The registry and resolver of the JSON {@link JsonConverter}s. The singleton {@link #INSTANCE} maps every
+ * supported Java type to its converter (registered in the constructor, extensible via
+ * {@link #registerTypeConverter(Class, JsonConverter)}), and resolves the converter for a queried {@code Field} -
+ * unwrapping {@code Optional}/{@code List} inner types, treating enums by name and daobab entities through their
+ * own {@code toJson}. Resolved lookups are cached. It is the JSON-wire counterpart of the database
+ * {@code DatabaseConverterManager}.
+ *
+ * @author Klaudiusz Wojtkowiak, (C) Elephant Software
+ */
 @SuppressWarnings({"java:S6548", "rawtypes"})
 public class JsonConverterManager {
 
-    private final Map<String, Optional<JsonConverter<?>>> cache = new HashMap<>();
-    private final Map<Field<?, ?, ?>, JsonConverter<?>> fieldConverters = new HashMap<>();
-    private final Map<Field<?, ?, ?>, FieldJsonConversion<?>> fieldJsonConversions = new HashMap<>();
-    private final Map<Plate, PlateJsonConversion> plateJsonConversions = new HashMap<>();
-    private final Map<Entity, EntityJsonConversion> entityJsonConversions = new HashMap<>();
-    private final Map<Class<?>, JsonConverter<?>> typeConverters = new HashMap<>();
+    private final Map<Field<?, ?, ?>, JsonConverter<?>> fieldConverters = new ConcurrentHashMap<>();
+    private final Map<Field<?, ?, ?>, FieldJsonConversion<?>> fieldJsonConversions = new ConcurrentHashMap<>();
+    //keyed by the plate's field list (its shape), not by the plate itself: a plate is a mutable row of data,
+    //so keying by the row would grow the cache without a bound and let a key change its own hash code
+    private final Map<List<Field>, PlateJsonConversion> plateJsonConversions = new ConcurrentHashMap<>();
+    //keyed by the entity class, not by the entity instance, for the same reason
+    private final Map<Class<? extends Entity>, EntityJsonConversion> entityJsonConversions = new ConcurrentHashMap<>();
+    private final Map<Class<?>, JsonConverter<?>> typeConverters = new ConcurrentHashMap<>();
 
     public static final JsonConverterManager INSTANCE = new JsonConverterManager();
 
@@ -61,6 +77,25 @@ public class JsonConverterManager {
         registerTypeConverter(Instant.class, new JsonInstantConverter());
         registerTypeConverter(LocalTime.class, new JsonLocalTimeConverter());
         registerTypeConverter(URL.class, new JsonUrlConverter());
+        registerTypeConverter(URI.class, new JsonUriConverter());
+        registerTypeConverter(UUID.class, new JsonUuidConverter());
+        registerTypeConverter(Locale.class, new JsonLocaleConverter());
+        registerTypeConverter(Character.class, new JsonCharacterConverter());
+        registerTypeConverter(char.class, new JsonCharacterConverter());
+        registerTypeConverter(OffsetDateTime.class, new JsonOffsetDateTimeConverter());
+        registerTypeConverter(OffsetTime.class, new JsonOffsetTimeConverter());
+        registerTypeConverter(YearMonth.class, new JsonYearMonthConverter());
+        registerTypeConverter(MonthDay.class, new JsonMonthDayConverter());
+        registerTypeConverter(Duration.class, new JsonDurationConverter());
+        registerTypeConverter(Period.class, new JsonPeriodConverter());
+        //parity with the DB type converters in io.daobab.target.database.converter.type
+        registerTypeConverter(java.sql.Array.class, new JsonArrayConverter());
+        registerTypeConverter(SQLXML.class, new JsonSqlXmlConverter());
+        registerTypeConverter(Void.class, new JsonVoidConverter());
+        //additional commonly-used value types
+        registerTypeConverter(ZoneId.class, new JsonZoneIdConverter());
+        registerTypeConverter(Currency.class, new JsonCurrencyConverter());
+        registerTypeConverter(Class.class, new JsonClassConverter());
 
 //        for (Entity entity : target.getTables()) {
 //            if (entity instanceof PrimaryKey) {
@@ -71,87 +106,104 @@ public class JsonConverterManager {
     }
 
 
-    @SuppressWarnings({"java:S1452", "java:S3776", "unchecked"})
+    @SuppressWarnings({"java:S1452", "unchecked"})
     public Optional<JsonConverter<?>> getConverter(Field<?, ?, ?> field) {
         JsonConverter<?> jc = fieldConverters.computeIfAbsent(field, fld -> {
             Class fieldClass = fld.getFieldClass();
 
-            if (fieldClass.isAssignableFrom(Optional.class)) {
-                Class innerFieldClass = field.getInnerTypeClass();
-                if (innerFieldClass == null) {
-                    throw new DaobabException("InnerFieldClass has to be provided for a field " + field);
-                }
-                Optional<JsonConverter<?>> innerFieldConverter = getTypeConverter(innerFieldClass);
-                return innerFieldConverter.map(JsonOptionalConverter::new).orElseThrow(() -> new DaobabException("Cannot find a converter"));
+            if (Optional.class.isAssignableFrom(fieldClass)) {
+                return wrapInnerConverter(fld, JsonOptionalConverter::new);
             }
 
-            if (fieldClass.isAssignableFrom(List.class)) {
-                Class innerFieldClass = field.getInnerTypeClass();
-                if (innerFieldClass == null) {
-                    throw new DaobabException("InnerFieldClass has to be provided for field " + field);
-                }
-                Optional<JsonConverter<?>> innerFieldConverter = getTypeConverter(innerFieldClass);
-                return innerFieldConverter.map(JsonListConverter::new).orElseThrow(() -> new DaobabException("Cannot find a converter"));
+            if (List.class.isAssignableFrom(fieldClass)) {
+                return wrapInnerConverter(fld, JsonListConverter::new);
             }
 
-            if (fieldClass.isAssignableFrom(Set.class)) {
-                Class innerFieldClass = field.getInnerTypeClass();
-                if (innerFieldClass == null) {
-                    throw new DaobabException("InnerFieldClass has to be provided for field " + field);
-                }
-                Optional<JsonConverter<?>> innerFieldConverter = getTypeConverter(innerFieldClass);
-                return innerFieldConverter.map(JsonSetConverter::new).orElseThrow(() -> new DaobabException("Cannot find a converter"));
+            if (Set.class.isAssignableFrom(fieldClass)) {
+                return wrapInnerConverter(fld, JsonSetConverter::new);
             }
 
             if (fieldClass.isEnum()) {
                 return new JsonEnumConverter(fieldClass);
-            } else if (fieldClass.isAssignableFrom(Entity.class)) {
+            } else if (Entity.class.isAssignableFrom(fieldClass)) {
                 return new JsonDaobabEntityConverter(fieldClass);
             } else {
-                return typeConverters.get(fld.getFieldClass());
+                return typeConverters.get(fieldClass);
             }
         });
         return Optional.ofNullable(jc);
     }
 
-    public Optional<JsonConverter<?>> getTypeConverter(Class<?> clazz) {
-        JsonConverter<?> jc = typeConverters.computeIfAbsent(clazz, field -> {
+    /**
+     * Resolves the converter of a wrapper field's inner type ({@code Optional}, {@code List}, {@code Set}) and
+     * wraps it with the matching collection/optional converter.
+     */
+    private JsonConverter<?> wrapInnerConverter(Field<?, ?, ?> field, Function<JsonConverter<?>, JsonConverter<?>> wrapper) {
+        Class<?> innerFieldClass = field.getInnerTypeClass();
+        if (innerFieldClass == null) {
+            throw new DaobabException("InnerFieldClass has to be provided for a field " + field);
+        }
+        return getTypeConverter(innerFieldClass)
+                .map(wrapper)
+                .orElseThrow(() -> new DaobabException("Cannot find a converter for the inner type %s", innerFieldClass));
+    }
 
-            if (clazz.isEnum()) {
-                return new JsonEnumConverter(clazz);
-            } else if (clazz.isAssignableFrom(Entity.class)) {
-                return new JsonDaobabEntityConverter(clazz);
-            } else {
-                return typeConverters.get(clazz);
-            }
-        });
+    @SuppressWarnings({"java:S1452", "unchecked"})
+    public Optional<JsonConverter<?>> getTypeConverter(Class<?> clazz) {
+        JsonConverter<?> registered = typeConverters.get(clazz);
+        if (registered != null) {
+            return Optional.of(registered);
+        }
+        JsonConverter<?> jc = null;
+        if (clazz.isEnum()) {
+            jc = new JsonEnumConverter(clazz);
+        } else if (Entity.class.isAssignableFrom(clazz)) {
+            jc = new JsonDaobabEntityConverter(clazz);
+        }
+        if (jc != null) {
+            typeConverters.put(clazz, jc);
+        }
         return Optional.ofNullable(jc);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public <E extends Entity> EntityJsonConversion<E> getEntityJsonConverter(E entity) {
-        return entityJsonConversions.computeIfAbsent(entity, f -> new EntityJsonConversion(f, this));
+        return entityJsonConversions.computeIfAbsent(entity.entityClass(), c -> new EntityJsonConversion(entity, this));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public <F> FieldJsonConversion<F> getFieldJsonConverter(Field<?, F, ?> entity) {
-        return (FieldJsonConversion<F>) fieldJsonConversions.computeIfAbsent(entity, f -> new FieldJsonConversion(f, this));
+    public <F> FieldJsonConversion<F> getFieldJsonConverter(Field<?, F, ?> field) {
+        return (FieldJsonConversion<F>) fieldJsonConversions.computeIfAbsent(field, f -> new FieldJsonConversion(f, this));
     }
 
-    public PlateJsonConversion getPlateJsonConverter(Plate entity) {
-        return plateJsonConversions.computeIfAbsent(entity, f -> new PlateJsonConversion(f, this));
+    @SuppressWarnings("rawtypes")
+    public PlateJsonConversion getPlateJsonConverter(Plate plate) {
+        List<Field> fields = plate.fields();
+        if (fields == null) {
+            throw new DaobabException("Cannot convert a plate carrying no fields into JSON");
+        }
+        return plateJsonConversions.computeIfAbsent(fields, f -> new PlateJsonConversion(f, this));
     }
 
     public <F> JsonConverterManager registerTypeConverter(Class<F> type, JsonConverter<F> typeConverter) {
         typeConverters.put(type, typeConverter);
-        cache.clear();
+        clearResolved();
         return this;
     }
 
     public void clear() {
-        fieldConverters.clear();
         typeConverters.clear();
-        cache.clear();
+        clearResolved();
+    }
+
+    /**
+     * Drops everything resolved from the registered type converters, so the next lookup rebuilds it.
+     */
+    private void clearResolved() {
+        fieldConverters.clear();
+        fieldJsonConversions.clear();
+        plateJsonConversions.clear();
+        entityJsonConversions.clear();
     }
 
 

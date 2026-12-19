@@ -30,7 +30,12 @@ public class FunctionAvg extends AggregateFunction {
                 .map(c -> new BigDecimal(c.toString()))
                 .collect(Collectors.toList());
 
+        //as in SQL: the nulls are not counted, and without any value the average is null (it used to divide by the
+        //number of entities, nulls included, and by zero for none)
+        if (fields.isEmpty()) {
+            return null;
+        }
         BigDecimal rv = fields.stream().reduce(new BigDecimal(0), BigDecimal::add);
-        return String.valueOf(rv.divide(new BigDecimal(entities.size()), RoundingMode.HALF_UP));
+        return String.valueOf(rv.divide(new BigDecimal(fields.size()), RoundingMode.HALF_UP));
     }
 }

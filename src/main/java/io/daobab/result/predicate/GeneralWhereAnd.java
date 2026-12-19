@@ -1,279 +1,101 @@
 package io.daobab.result.predicate;
 
-import io.daobab.error.UnhandledOperator;
 import io.daobab.model.Column;
-import io.daobab.model.Entity;
-import io.daobab.model.RelatedTo;
 import io.daobab.statement.condition.Operator;
 import io.daobab.statement.where.base.Where;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import java.sql.Timestamp;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
+import static io.daobab.statement.where.base.WhereBase.NOT;
 import static io.daobab.statement.where.base.WhereBase.OR;
 
 /**
+ * The in-memory test of a WHERE clause on a row - an entity, a plate or an off-heap row number, read through
+ * {@link RowValues}. The heap entities, the plates and the off-heap buffers all use it, so they all match the same
+ * rows. An {@code AND} clause (this class) needs every condition; {@link GeneralWhereOr} any of them. A {@code NOT}
+ * clause is {@code NOT a AND NOT b}: each condition by its complementary operator ({@link Operator#negated()}, so
+ * that, as in SQL, a null matches neither) and each inner clause negated as a whole.
+ *
+ * @param <R> the row type
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings({"rawtypes", "unchecked"})
-public class GeneralWhereAnd<E> implements WherePredicate<E> {
+public class GeneralWhereAnd<R> implements WherePredicate<R> {
 
-    protected Logger log = LoggerFactory.getLogger(this.getClass());
+    protected final List<Predicate<R>> conditions = new ArrayList<>();
 
-    protected Where wrapperWhere;
-    protected List<Integer> skipSteps;
-
-    protected List<Predicate<Object>> predicates = new ArrayList<>();
-    protected List<Column<Entity, Object, RelatedTo>> keys = new ArrayList<>();
-
+    /**
+     * The test of the clause on entities.
+     */
     public GeneralWhereAnd(Where wrapperWhere) {
-        this.wrapperWhere = wrapperWhere;
-
-
-        for (int i = 1; i < wrapperWhere.getCounter(); i++) {
-            predicates.add(matchPredicate(wrapperWhere, i));
-            Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) wrapperWhere.getKeyForPointer(i);
-            keys.add(keyFromWrapper);
-        }
+        this(wrapperWhere, null);
     }
 
+    /**
+     * The test of the clause on entities, leaving out the conditions already answered (by an index).
+     *
+     * @param skipSteps the numbers of the conditions to leave out (from 1), or {@code null}
+     */
     public GeneralWhereAnd(Where wrapperWhere, List<Integer> skipSteps) {
-        this.wrapperWhere = wrapperWhere;
-        this.skipSteps = skipSteps;
-
-        for (int i = 1; i < wrapperWhere.getCounter(); i++) {
-
-            if (skipSteps != null && skipSteps.contains(i)) {
-                log.debug("Skipped step: " + i);
-                continue;
-            }
-            predicates.add(matchPredicate(wrapperWhere, i));
-            Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) wrapperWhere.getKeyForPointer(i);
-            keys.add(keyFromWrapper);
-        }
-
+        this(wrapperWhere, skipSteps, RowValues.entities());
     }
 
+    /**
+     * The test of the clause on rows read through {@code values}, leaving out the conditions already answered.
+     *
+     * @param skipSteps the numbers of the conditions to leave out (from 1), or {@code null}
+     */
+    public GeneralWhereAnd(Where wrapperWhere, List<Integer> skipSteps, RowValues<R> values) {
+        for (int i = 1; i < wrapperWhere.getCounter(); i++) {
+            if (skipSteps == null || !skipSteps.contains(i)) {
+                conditions.add(condition(wrapperWhere, i, values));
+            }
+        }
+    }
+
+    /**
+     * Whether no condition is left to test (each row matches).
+     */
     public boolean isEmpty() {
-        return keys.isEmpty();
+        return conditions.isEmpty();
     }
 
     @Override
-    public boolean test(E entity) {
-
-        for (int i = 0; i < keys.size(); i++) {
-
-            Column column = keys.get(i);
-
-            //if key is null, inner where is in use
-            if (column == null) {
-                if (!predicates.get(i).test(entity)) return false;
-                continue;
+    public boolean test(R row) {
+        for (Predicate<R> condition : conditions) {
+            if (!condition.test(row)) {
+                return false;
             }
-
-            Object valueFromEntity = column.getValue((RelatedTo) entity);
-
-            //if at least one record into AND clause if false, entity doesn't match
-            if (!predicates.get(i).test(valueFromEntity)) return false;
-
         }
-
         return true;
     }
 
+    /**
+     * The test of the clause's {@code i}-th expression on a row.
+     */
+    private static <R> Predicate<R> condition(Where where, int i, RowValues<R> values) {
+        Object value = where.getValueForPointer(i);
+        boolean negated = NOT.equals(where.getRelationBetweenExpressions());
 
-    private Predicate<Object> matchPredicate(Where wrapper, int i) {
-
-        Object valueFromWrapper = wrapper.getValueForPointer(i);
-
-        Operator relation = wrapper.getRelationForPointer(i);
-
-        //if Where has a second Where inside...
-        Where where = wrapper.getInnerWhere(i);
-        if (where != null) {
-            Where wrval = (Where) valueFromWrapper;
-            String innerRelation = wrval.getRelationBetweenExpressions();
-            if (OR.equals(innerRelation)) {
-                return new GeneralWhereOr<>(wrval, null);
-            }
-            //for AND and NOT
-            return new GeneralWhereAnd<>(wrval, null);
+        if (where.getInnerWhere(i) != null) {
+            Where inner = (Where) value;
+            //an AND, an OR or a NOT clause (which negates its own expressions); under a NOT it is negated as a whole
+            Predicate<R> clause = OR.equals(inner.getRelationBetweenExpressions())
+                    ? new GeneralWhereOr<>(inner, null, values)
+                    : new GeneralWhereAnd<>(inner, null, values);
+            return negated ? clause.negate() : clause;
         }
 
-
-        boolean numeric = (valueFromWrapper instanceof Number);
-        boolean datetime = false;
-        boolean timestamptime = false;
-        Date dateValueFromWrapper = null;
-        Timestamp timeStampValueFromWrapper = null;
-
-
-        if (valueFromWrapper instanceof Collection) {
-            return checkCollectionPredicate(relation, (Collection<Object>) valueFromWrapper);
+        Operator relation = where.getRelationForPointer(i);
+        if (negated && relation != null) {
+            //by the complementary operator (NOT x = 1 is x <> 1), so that, as in SQL, a null matches neither
+            relation = relation.negated();
         }
-
-        if (!numeric) {
-            if (valueFromWrapper instanceof Timestamp) {
-                timestamptime = true;
-                timeStampValueFromWrapper = (Timestamp) valueFromWrapper;
-            } else if (valueFromWrapper instanceof Date) {
-                datetime = true;
-                dateValueFromWrapper = (Date) valueFromWrapper;
-            }
-
-        }
-        if (datetime) {
-            return matchDateComparationPredicate(relation, dateValueFromWrapper);
-        } else if (timestamptime) {
-            return matchTimestampComparationPredicate(relation, timeStampValueFromWrapper);
-        } else if (numeric) {
-            return matchNumberComparationPredicate((Number) valueFromWrapper, relation);
-
-
-        } else if (Operator.EQ.equals(relation)) {
-            if (valueFromWrapper == null) return new AlwaysFalse();
-            return new MatchEQ(valueFromWrapper);//valueFromWrapper.equals(valueFromEntity);
-        } else if (Operator.NOT_NULL.equals(relation)) {
-            return new MatchNotNull();
-        } else if (Operator.IS_NULL.equals(relation)) {
-            return new MatchIsNull();
-        } else if (Operator.NOT_EQ.equals(relation)) {
-            if (valueFromWrapper == null) return new AlwaysFalse();
-            return new MatchNotEQ(valueFromWrapper);
-        } else if (Operator.LIKE.equals(relation)) {
-            return new MatchLike(valueFromWrapper);
-        }
-
-
-        return new AlwaysFalse();
+        Predicate<Object> test = ValuePredicates.of(relation, value);
+        Function<R, Object> reader = values.reader((Column<?, ?, ?>) where.getKeyForPointer(i));
+        return row -> test.test(reader.apply(row));
     }
-
-
-    private Predicate<Object> matchDateComparationPredicate(Operator operator, Date dateValueFromWrapper) {
-
-        switch (operator) {
-            case EQ: {
-                return new DateMatchEQ(dateValueFromWrapper);//dateValueFromWrapper.equals(dateValueFromEntity);
-            }
-            case NOT_EQ: {
-                return new DateMatchNotEQ(dateValueFromWrapper);
-            }
-            case NOT_NULL: {
-                return new MatchNotNull();
-            }
-            case IS_NULL: {
-                return new MatchIsNull();
-            }
-            case GT: {
-                return new DateMatchGT(dateValueFromWrapper);
-            }
-            case GTEQ: {
-                return new DateMatchGTEQ(dateValueFromWrapper);
-            }
-            case LT: {
-                return new DateMatchLT(dateValueFromWrapper);
-            }
-            case LTEQ: {
-                return new DateMatchGTEQ(dateValueFromWrapper);
-            }
-            default: {
-                throw new UnhandledOperator(operator);
-            }
-        }
-    }
-
-
-    private Timestamp toTimeZone(Timestamp timestamp, TimeZone timeZone) {
-        if (timestamp == null) return null;
-        return new Timestamp(timestamp.getTime() - timeZone.getOffset(timestamp.getTime()));
-    }
-
-
-    private Predicate<Object> matchNumberComparationPredicate(Number numericValueFromWrapper, Operator operator) {
-
-        switch (operator) {
-            case EQ:
-                return new NumberMatchEQ(numericValueFromWrapper);
-            case NOT_EQ:
-                return new NumberMatchNotEQ(numericValueFromWrapper);
-            case NOT_NULL:
-                return new MatchNotNull();
-            case IS_NULL:
-                return new MatchIsNull();
-            case GT:
-                return new NumberMatchGT(numericValueFromWrapper);
-            case GTEQ:
-                return new NumberMatchGTEQ(numericValueFromWrapper);
-            case LT:
-                return new NumberMatchLT(numericValueFromWrapper);
-            case LTEQ:
-                return new NumberMatchLTEQ(numericValueFromWrapper);
-            default:
-                throw new UnhandledOperator(operator);
-        }
-
-    }
-
-    private Date toTimeZone(Date date, TimeZone timeZone) {
-        if (date == null) return null;
-        if (timeZone == null) return date;
-        return new Date(date.getTime() - timeZone.getOffset(date.getTime()));
-    }
-
-
-    private Predicate<Object> matchTimestampComparationPredicate(Operator operator, Timestamp dateValueFromWrapper) {
-//		dateValueFromWrapper=toTimeZone(dateValueFromWrapper,TimeZone.getTimeZone("UTC"));
-
-
-        switch (operator) {
-            case EQ: {
-                return new TimestampMatchEQ(dateValueFromWrapper);
-            }
-            case NOT_EQ: {
-                return new TimestampMatchNotEQ(dateValueFromWrapper);
-            }
-            case NOT_NULL: {
-                return new MatchNotNull();
-            }
-            case IS_NULL: {
-                return new MatchIsNull();
-            }
-            case GT: {
-                return new TimestampMatchGT(dateValueFromWrapper);
-            }
-            case GTEQ: {
-                return new TimestampMatchGTEQ(dateValueFromWrapper);
-            }
-            case LT: {
-                return new TimestampMatchLT(dateValueFromWrapper);
-            }
-            case LTEQ: {
-                return new TimestampMatchLTEQ(dateValueFromWrapper);
-            }
-            default: {
-                throw new UnhandledOperator(operator);
-            }
-        }
-    }
-
-
-    private Predicate<Object> checkCollectionPredicate(Operator operator, Collection<Object> values) {
-        if (Operator.IN.equals(operator)) {
-            if (values == null) return new AlwaysFalse();
-
-            return new MatchIN(values);
-        } else if (Operator.NOT_IN.equals(operator)) {
-//            if (valueFromEntity == null) return false;
-//			if (values==null) return true;
-
-            return new MatchNotIN(values);
-        }
-
-        return new AlwaysFalse();
-    }
-
-
 }

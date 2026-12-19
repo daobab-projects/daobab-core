@@ -8,15 +8,12 @@ import io.daobab.model.Entity;
  */
 public class AttemptToReadFromNullEntityException extends DaobabException {
 
-    private static final long serialVersionUID = 1L;
-
-
     public AttemptToReadFromNullEntityException() {
         super("Attempt to read from an entity which is null");
     }
 
     public AttemptToReadFromNullEntityException(Class<? extends Entity> clazz, String field) {
-        super("Attempt to read from entity which is null. Entity:" + clazz.getSimpleName() + " field " + field);
+        super("Attempt to read from an entity which is null. Entity:" + clazz.getSimpleName() + " field " + field);
     }
 
     public AttemptToReadFromNullEntityException(Column<?, ?, ?> column) {

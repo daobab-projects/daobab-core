@@ -15,6 +15,9 @@ import static io.daobab.statement.where.WhereAnd.and;
 
 
 /**
+ * An update of an in-memory target; nothing changes until {@link #execute()}.
+ *
+ * @param <E> the updated entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E, BufferQueryUpdate<E>> implements ParserGeneral {
@@ -40,10 +43,13 @@ public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E
         for (TableColumn tableColumn : entity.columns()) {
             Column column = tableColumn.getColumn();
             if (column.getColumnName().equals(entity.colID().getColumnName())) continue;
-            if (column.getThisValue() == null) {
+            //the value of the entity given, not of the instance the column was taken from: the columns come from
+            //a cache filled by the first instance of the class, so the update used to write that one's values
+            Object value = column.getValue((RelatedTo) entity);
+            if (value == null) {
                 sf.setNull(column);
             } else {
-                sf.setValue((Column<?, Object, ?>) column, column.getThisValue());
+                sf.setValue((Column<?, Object, ?>) column, value);
             }
         }
         set(sf);
@@ -61,25 +67,35 @@ public final class BufferQueryUpdate<E extends Entity> extends BufferQueryBase<E
 
     @SuppressWarnings("unchecked")
     public BufferQueryUpdate(BufferQueryTarget target, SetFields setFields) {
-        if (setFields == null || setFields.getCounter() == 0) {
+        // getCounter() is the next free pointer and starts at 1, so an empty set is size() == 0.
+        if (setFields == null || setFields.size() == 0) {
             throw new AtLeastOneColumnToUpdateIsRequired();
         }
         init(target, target.getEntityName(setFields.getFieldForPointer(1).entityClass()));
+        //the entity class tells a target of several tables (MultiEntityTarget) whose entities to update
+        setEntityClass(setFields.getFieldForPointer(1).entityClass());
 
         set(setFields);
         setEntity((E) setFields.getFieldForPointer(1).getInstance());
     }
 
+    /**
+     * Runs the update, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the number of updated rows
+     */
     public Integer execute(boolean transaction) {
         return getTarget().update(this, transaction);
     }
 
+    /** Runs the update under the given {@link Propagation}. */
     public Integer execute(Propagation propagation) {
         return getTarget().update(this, propagation);
     }
 
+    /** Runs the update; returns the number of updated rows. */
     public Integer execute() {
-        return getTarget().update(this, Propagation.SUPPORTS);
+        return getTarget().update(this, Propagation.REQUIRED);
     }
 
     public SetFields getSetFields() {

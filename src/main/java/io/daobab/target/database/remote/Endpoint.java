@@ -2,7 +2,7 @@ package io.daobab.target.database.remote;
 
 import io.daobab.error.DaobabException;
 import io.daobab.generator.DictRemoteKey;
-import io.daobab.model.MapHandler;
+import io.daobab.model.Entity;
 import io.daobab.model.ResponseWrapper;
 import io.daobab.target.database.QueryTarget;
 import io.daobab.target.database.query.*;
@@ -34,7 +34,14 @@ public class Endpoint {
                     protector.validateEntityAllowedFor(q.getEntityName(), OperationType.READ);
                     protector.removeViolatedInfoColumns3(q.getFields(), OperationType.READ);
                 }
-                r.setContent(singleResult ? ((MapHandler<?>) exposedTarget.readEntity(q)).accessParameterMap() : exposedTarget.readEntityList(q).toJson());
+                if (singleResult) {
+                    //JSON, as for a list: the client (RemoteDatabaseClient.readEntity) reads the entity out of it,
+                    //while the parameter map sent before broke it with a ClassCastException
+                    Entity entity = exposedTarget.readEntity(q);
+                    r.setContent(entity == null ? null : entity.toJson());
+                } else {
+                    r.setContent(exposedTarget.readEntityList(q).toJson());
+                }
 
             } else if (DataBaseQueryField.class.getName().equals(queryClass)) {
                 DataBaseQueryField<?, ?> q = new DataBaseQueryField<>(exposedTarget, query);

@@ -11,6 +11,7 @@ import io.daobab.target.database.connection.JdbcType;
 import io.daobab.target.database.meta.column.dict.MetaRule;
 import io.daobab.target.database.meta.table.*;
 
+import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -53,78 +54,81 @@ public class MetaDataBaseTarget extends AboveMultiEntityTarget implements MetaDa
         List<MetaForeignKey> foreignKeys = new ArrayList<>();
         List<MetaPrimaryKey> primaryKeys = new ArrayList<>();
 
-        DatabaseMetaData databaseMetaData = getSourceTarget().getDataSource().getConnection().getMetaData();
+        // the Meta* records are immutable Tables: every setter returns a new record, so each one is assigned back
+        // (called for its side effect only, it left every column, index and key empty)
+        try (Connection connection = getSourceTarget().getDataSource().getConnection()) {
+            DatabaseMetaData databaseMetaData = connection.getMetaData();
 
 
-        ResultSet rsTable = databaseMetaData.getTables(catalog, schema, "%", new String[]{"TABLE", "VIEW"});
+            ResultSet rsTable = databaseMetaData.getTables(catalog, schema, "%", new String[]{"TABLE", "VIEW"});
 
-        while (rsTable.next()) {
-            MetaTable mt = new MetaTable()
-                    .setTableName(rsTable.getString("TABLE_NAME"))
-                    .setRemarks(rsTable.getString("REMARKS"))
-                    .setTableType(rsTable.getString("TABLE_TYPE"));
+            while (rsTable.next()) {
+                MetaTable mt = new MetaTable()
+                        .setTableName(rsTable.getString("TABLE_NAME"))
+                        .setRemarks(rsTable.getString("REMARKS"))
+                        .setTableType(rsTable.getString("TABLE_TYPE"));
 
-            String primaryKeyColumn = null;
+                String primaryKeyColumn = null;
 
-            ResultSet rsPk = databaseMetaData.getPrimaryKeys(catalog, schema, mt.getTableName());
-            while (rsPk.next()) {
-                primaryKeyColumn = rsPk.getString("COLUMN_NAME");
+                ResultSet rsPk = databaseMetaData.getPrimaryKeys(catalog, schema, mt.getTableName());
+                while (rsPk.next()) {
+                    primaryKeyColumn = rsPk.getString("COLUMN_NAME");
+                }
+
+                foreignKeys.addAll(readForeignKeys(databaseMetaData.getExportedKeys(catalog, schema, mt.getTableName())));
+                primaryKeys.addAll(readPrimaryKeys(databaseMetaData.getPrimaryKeys(catalog, schema, mt.getTableName())));
+                indexes.addAll(readIndexes(databaseMetaData.getIndexInfo(catalog, schema, mt.getTableName(), false, false)));
+
+                ResultSet rsColumn = databaseMetaData.getColumns(catalog, schema, mt.getTableName(), "%");
+
+                int counter = 0;
+                while (rsColumn.next()) {
+                    MetaColumn mc = new MetaColumn();
+                    String columnName = rsColumn.getString("COLUMN_NAME");
+                    mc = mc.setColumnName(columnName.contains(" ") ? "`" + columnName + "`" : columnName);
+    //            mc.setPrimaryKey(mc.getColumnName().equals(primaryKeyColumn));
+                    mc = mc.setColumnSize(rsColumn.getInt("COLUMN_SIZE"));
+                    mc = mc.setDecimalDigits(rsColumn.getInt("DECIMAL_DIGITS"));
+                    mc = mc.setNullable(rsColumn.getBoolean("NULLABLE"));
+                    mc = mc.setRemarks(rsColumn.getString("REMARKS"));
+                    mc = mc.setDatatype(JdbcType.valueOf(rsColumn.getInt("DATA_TYPE")));
+                    mc = mc.setTableName(rsColumn.getString("TABLE_NAME"));
+                    mc = mc.setFieldClass(typeConverter.convert(JDBCTypeConverter.UNKNOWN_TABLE, rsColumn.getInt("DATA_TYPE")));
+                    mc = mc.setColumnDefault(rsColumn.getString(mc.colColumnDefault().getColumnName()));
+                    mc = mc.setOrdinalPosition(rsColumn.getInt(mc.colOrdinalPosition().getColumnName()));
+                    mc = mc.setTableColumnName(mc.getTableName() + "." + mc.getColumnName());
+                    columns.add(mc);
+
+                    counter++;
+                }
+
+                mt = mt.setColumnCount(counter);
+                tables.add(mt);
             }
 
-            foreignKeys.addAll(readForeignKeys(databaseMetaData.getExportedKeys(catalog, schema, mt.getTableName())));
-            primaryKeys.addAll(readPrimaryKeys(databaseMetaData.getPrimaryKeys(catalog, schema, mt.getTableName())));
-            indexes.addAll(readIndexes(databaseMetaData.getIndexInfo(catalog, schema, mt.getTableName(), false, false)));
+            tables.forEach(t -> quickAccessMetaTable.put(t.getTableName(), t));
+            columns.forEach(t -> quickAccessMetaColumn.put(t.getTableColumnName(), t));
 
-            ResultSet rsColumn = databaseMetaData.getColumns(catalog, schema, mt.getTableName(), "%");
-
-            int counter = 0;
-            while (rsColumn.next()) {
-                MetaColumn mc = new MetaColumn();
-                String columnName = rsColumn.getString("COLUMN_NAME");
-                mc.setColumnName(columnName.contains(" ") ? "`" + columnName + "`" : columnName);
-//            mc.setPrimaryKey(mc.getColumnName().equals(primaryKeyColumn));
-                mc.setColumnSize(rsColumn.getInt("COLUMN_SIZE"));
-                mc.setDecimalDigits(rsColumn.getInt("DECIMAL_DIGITS"));
-                mc.setNullable(rsColumn.getBoolean("NULLABLE"));
-                mc.setRemarks(rsColumn.getString("REMARKS"));
-                mc.setDatatype(JdbcType.valueOf(rsColumn.getInt("DATA_TYPE")));
-                mc.setTableName(rsColumn.getString("TABLE_NAME"));
-                mc.setFieldClass(typeConverter.convert(JDBCTypeConverter.UNKNOWN_TABLE, rsColumn.getInt("DATA_TYPE")));
-                mc.setColumnDefault(rsColumn.getString(mc.colColumnDefault().getColumnName()));
-                mc.setOrdinalPosition(rsColumn.getInt(mc.colOrdinalPosition().getColumnName()));
-                mc.setTableColumnName(mc.getTableName() + "." + mc.getColumnName());
-                columns.add(mc);
-
-                counter++;
-            }
-
-            mt.setColumnCount(counter);
-            tables.add(mt);
+            put(new EntityList<>(tables, MetaTable.class),
+                    new EntityList<>(columns, MetaColumn.class),
+                    new EntityList<>(foreignKeys, MetaForeignKey.class),
+                    new EntityList<>(primaryKeys, MetaPrimaryKey.class),
+                    new EntityList<>(indexes, MetaIndex.class),
+                    getTargetSchemas());
         }
-
-        tables.forEach(t -> quickAccessMetaTable.put(t.getTableName(), t));
-        columns.forEach(t -> quickAccessMetaColumn.put(t.getTableColumnName(), t));
-
-        put(new EntityList<>(tables, MetaTable.class),
-                new EntityList<>(columns, MetaColumn.class),
-                new EntityList<>(foreignKeys, MetaForeignKey.class),
-                new EntityList<>(primaryKeys, MetaPrimaryKey.class),
-                new EntityList<>(indexes, MetaIndex.class),
-                getTargetSchemas());
     }
 
     private EntityList<MetaSchema> getTargetSchemas() throws SQLException {
-        DatabaseMetaData databaseMetaData = getSourceTarget().getDataSource().getConnection().getMetaData();
-
-        ResultSet rs = databaseMetaData.getSchemas();
         List<MetaSchema> schemas = new ArrayList<>();
+        try (Connection connection = getSourceTarget().getDataSource().getConnection();
+             ResultSet rs = connection.getMetaData().getSchemas()) {
+            while (rs.next()) {
+                MetaSchema schema = new MetaSchema();
+                schema = schema.setCatalogName(rs.getString("TABLE_CATALOG"));
+                schema = schema.setSchemaName(rs.getString("TABLE_SCHEM"));
 
-        while (rs.next()) {
-            MetaSchema schema = new MetaSchema();
-            schema.setCatalogName(rs.getString("TABLE_CATALOG"));
-            schema.setSchemaName(rs.getString("TABLE_SCHEM"));
-
-            schemas.add(schema);
+                schemas.add(schema);
+            }
         }
         return new EntityList<>(schemas, MetaSchema.class);
     }
@@ -134,17 +138,17 @@ public class MetaDataBaseTarget extends AboveMultiEntityTarget implements MetaDa
         List<MetaIndex> indexList = new ArrayList<>();
         while (rs.next()) {
             MetaIndex index = new MetaIndex();
-            index.setCatalogName(rs.getString("TABLE_CAT"));
-            index.setSchemaName(rs.getString("TABLE_SCHEM"));
-            index.setTableName(rs.getString("TABLE_NAME"));
-            index.setIndexName(rs.getString("INDEX_NAME"));
-            index.setIndexType(rs.getString("TYPE"));
+            index = index.setCatalogName(rs.getString("TABLE_CAT"));
+            index = index.setSchemaName(rs.getString("TABLE_SCHEM"));
+            index = index.setTableName(rs.getString("TABLE_NAME"));
+            index = index.setIndexName(rs.getString("INDEX_NAME"));
+            index = index.setIndexType(rs.getString("TYPE"));
 
-            index.setColumnName(rs.getString("COLUMN_NAME"));
-            index.setAscending(rs.getString("ASC_OR_DESC"));
-            index.setCardinality(rs.getInt("CARDINALITY"));
+            index = index.setColumnName(rs.getString("COLUMN_NAME"));
+            index = index.setAscending(rs.getString("ASC_OR_DESC"));
+            index = index.setCardinality(rs.getInt("CARDINALITY"));
 
-            index.setTableColumnName(index.getTableName() + "." + index.getColumnName());
+            index = index.setTableColumnName(index.getTableName() + "." + index.getColumnName());
             indexList.add(index);
         }
 
@@ -156,13 +160,13 @@ public class MetaDataBaseTarget extends AboveMultiEntityTarget implements MetaDa
         List<MetaPrimaryKey> metaPrimaryKeys = new ArrayList<>();
         while (rs.next()) {
             MetaPrimaryKey primaryKey = new MetaPrimaryKey();
-            primaryKey.setCatalogName(rs.getString("TABLE_CAT"));
-            primaryKey.setSchemaName(rs.getString("TABLE_SCHEM"));
-            primaryKey.setTableName(rs.getString("TABLE_NAME"));
-            primaryKey.setColumnName(rs.getString("COLUMN_NAME"));
-            primaryKey.setPkName(rs.getString("PK_NAME"));
-            primaryKey.setKeySeq(rs.getString("KEY_SEQ"));
-            primaryKey.setTableColumnName(primaryKey.getTableName() + "." + primaryKey.getColumnName());
+            primaryKey = primaryKey.setCatalogName(rs.getString("TABLE_CAT"));
+            primaryKey = primaryKey.setSchemaName(rs.getString("TABLE_SCHEM"));
+            primaryKey = primaryKey.setTableName(rs.getString("TABLE_NAME"));
+            primaryKey = primaryKey.setColumnName(rs.getString("COLUMN_NAME"));
+            primaryKey = primaryKey.setPkName(rs.getString("PK_NAME"));
+            primaryKey = primaryKey.setKeySeq(rs.getString("KEY_SEQ"));
+            primaryKey = primaryKey.setTableColumnName(primaryKey.getTableName() + "." + primaryKey.getColumnName());
             metaPrimaryKeys.add(primaryKey);
         }
 
@@ -175,19 +179,19 @@ public class MetaDataBaseTarget extends AboveMultiEntityTarget implements MetaDa
 
             MetaForeignKey foreignKey = new MetaForeignKey();
 
-            foreignKey.setPkCatalogName(rs.getString("PKTABLE_CAT"));
-            foreignKey.setPkSchemaName(rs.getString("PKTABLE_SCHEM"));
-            foreignKey.setPkTableName(rs.getString("PKTABLE_NAME"));
-            foreignKey.setPkColumnName(rs.getString("PKCOLUMN_NAME"));
-            foreignKey.setPkName(rs.getString("PK_NAME"));
-            foreignKey.setFkCatalogName(rs.getString("FKTABLE_CAT"));
-            foreignKey.setFkSchemaName(rs.getString("FKTABLE_SCHEM"));
-            foreignKey.setFkTableName(rs.getString("FKTABLE_NAME"));
-            foreignKey.setFkColumnName(rs.getString("FKCOLUMN_NAME"));
-            foreignKey.setFkName(rs.getString("FK_NAME"));
-            foreignKey.setKeySeq(rs.getString("KEY_SEQ"));
-            foreignKey.setUpdateRule(MetaRule.ofString(rs.getString("UPDATE_RULE")));
-            foreignKey.setDeleteRule(MetaRule.ofString(rs.getString("DELETE_RULE")));
+            foreignKey = foreignKey.setPkCatalogName(rs.getString("PKTABLE_CAT"));
+            foreignKey = foreignKey.setPkSchemaName(rs.getString("PKTABLE_SCHEM"));
+            foreignKey = foreignKey.setPkTableName(rs.getString("PKTABLE_NAME"));
+            foreignKey = foreignKey.setPkColumnName(rs.getString("PKCOLUMN_NAME"));
+            foreignKey = foreignKey.setPkName(rs.getString("PK_NAME"));
+            foreignKey = foreignKey.setFkCatalogName(rs.getString("FKTABLE_CAT"));
+            foreignKey = foreignKey.setFkSchemaName(rs.getString("FKTABLE_SCHEM"));
+            foreignKey = foreignKey.setFkTableName(rs.getString("FKTABLE_NAME"));
+            foreignKey = foreignKey.setFkColumnName(rs.getString("FKCOLUMN_NAME"));
+            foreignKey = foreignKey.setFkName(rs.getString("FK_NAME"));
+            foreignKey = foreignKey.setKeySeq(rs.getString("KEY_SEQ"));
+            foreignKey = foreignKey.setUpdateRule(MetaRule.ofString(rs.getString("UPDATE_RULE")));
+            foreignKey = foreignKey.setDeleteRule(MetaRule.ofString(rs.getString("DELETE_RULE")));
 
             foreignKeyList.add(foreignKey);
         }

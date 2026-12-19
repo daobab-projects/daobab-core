@@ -17,4 +17,33 @@ public class IdentifierStorageTest {
 
 //        identifierStorage.getAllDao().forEach(System.out::println);
     }
+
+    @Test
+    public void aSharedStorageCollectsIntoTheOuterList() {
+        IdentifierStorage outer = new IdentifierStorage();
+        IdentifierStorage inner = new IdentifierStorage();
+        outer.addBoundParameter("outer");
+
+        outer.shareParametersWith(inner);
+        inner.addBoundParameter("inner");
+
+        Assertions.assertEquals(java.util.List.of("outer", "inner"), outer.getBoundParameters());
+    }
+
+    @Test
+    public void aCopyForGenerationKeepsTheIdentifiersButNotTheParameters() {
+        IdentifierStorage storage = new IdentifierStorage();
+        String one = storage.getIdentifierFor(ONE);
+        storage.addBoundParameter("value");
+
+        IdentifierStorage copy = storage.copyForGeneration();
+        String two = copy.getIdentifierFor(TWO);
+        copy.addBoundParameter("copied");
+
+        Assertions.assertEquals(one, copy.getIdentifierFor(ONE));
+        Assertions.assertEquals(IdentifierStorage.IDENTIFIER + "2", two, "the copy goes on numbering where it was");
+        Assertions.assertEquals(java.util.List.of("copied"), copy.getBoundParameters());
+        Assertions.assertEquals(java.util.List.of("value"), storage.getBoundParameters(), "the original is untouched");
+        Assertions.assertEquals(java.util.List.of(ONE), storage.getQueryEntities());
+    }
 }

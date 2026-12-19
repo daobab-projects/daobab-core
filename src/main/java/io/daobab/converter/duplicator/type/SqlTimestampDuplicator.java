@@ -9,6 +9,9 @@ public class SqlTimestampDuplicator extends Duplicator<Timestamp> {
 
     @Override
     public Timestamp duplicate(Timestamp obj) {
-        return new Timestamp(obj.getTime());
+        Timestamp copy = new Timestamp(obj.getTime());
+        //getTime() carries the milliseconds only
+        copy.setNanos(obj.getNanos());
+        return copy;
     }
 }

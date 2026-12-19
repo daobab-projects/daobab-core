@@ -4,8 +4,9 @@ import io.daobab.model.Entity;
 import io.daobab.model.Plate;
 import io.daobab.query.base.Query;
 import io.daobab.result.predicate.AlwaysTrue;
-import io.daobab.result.predicate.GeneralWhereAndPlate;
-import io.daobab.result.predicate.GeneralWhereOrPlate;
+import io.daobab.result.predicate.GeneralWhereAnd;
+import io.daobab.result.predicate.GeneralWhereOr;
+import io.daobab.result.predicate.RowValues;
 import io.daobab.statement.where.base.Where;
 import io.daobab.statement.where.base.WhereBase;
 import io.daobab.target.buffer.single.Entities;
@@ -57,13 +58,11 @@ public abstract class PlateBufferIndexed {
 
         Predicate<Object> generalPredicate;
         if (useWhere) {
-            if (WhereBase.OR.equals(wrapper.getRelationBetweenExpressions())) {
-                GeneralWhereOrPlate genPred = new GeneralWhereOrPlate<>(wrapper);
-                generalPredicate = genPred.isEmpty() ? new AlwaysTrue() : genPred;
-            } else {
-                GeneralWhereAndPlate genPred = new GeneralWhereAndPlate<>(wrapper);
-                generalPredicate = genPred.isEmpty() ? new AlwaysTrue() : genPred;
-            }
+            //the same predicates as the heap entities and the off-heap rows, reading the values from the plates
+            GeneralWhereAnd<Plate> genPred = WhereBase.OR.equals(wrapper.getRelationBetweenExpressions())
+                    ? new GeneralWhereOr<>(wrapper, null, RowValues.plates())
+                    : new GeneralWhereAnd<>(wrapper, null, RowValues.plates());
+            generalPredicate = genPred.isEmpty() ? new AlwaysTrue() : (Predicate) genPred;
         } else {
             generalPredicate = new AlwaysTrue();
         }
@@ -71,10 +70,11 @@ public abstract class PlateBufferIndexed {
         if (useLimit) {
             for (Plate entity : entities) {
                 if (generalPredicate.test(entity)) {
-                    counter++;
-                    if (counter < offset) {
+                    //zero based: rows [offset, limit) are taken, limit being the end index (offset + row count)
+                    int index = counter++;
+                    if (index < offset) {
                         continue;
-                    } else if (counter >= limit) {
+                    } else if (index >= limit) {
                         break;
                     }
                     rv.add(entity);
@@ -97,8 +97,8 @@ public abstract class PlateBufferIndexed {
         PlateBufferIndexed that = (PlateBufferIndexed) o;
         if (!Objects.equals(plateList.size(), that.plateList.size())) return false;
         if (!plateList.isEmpty()) {
-            Plate plate = plateList.get(0);
-            Plate thatPlate = that.plateList.get(0);
+            Plate plate = plateList.getFirst();
+            Plate thatPlate = that.plateList.getFirst();
             return plate.equals(thatPlate);
         }
         return Objects.equals(plateList, that.plateList);
@@ -106,6 +106,6 @@ public abstract class PlateBufferIndexed {
 
     @Override
     public int hashCode() {
-        return Objects.hash(plateList, plateList.size(), plateList.isEmpty() ? 0 : plateList.get(0).hashCode());
+        return Objects.hash(plateList, plateList.size(), plateList.isEmpty() ? 0 : plateList.getFirst().hashCode());
     }
 }

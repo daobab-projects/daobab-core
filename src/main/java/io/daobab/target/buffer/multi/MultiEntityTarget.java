@@ -1,7 +1,6 @@
 package io.daobab.target.buffer.multi;
 
 import io.daobab.creation.PlateCreator;
-import io.daobab.error.TargetDoesNotSupport;
 import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.model.Plate;
@@ -125,7 +124,7 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
                 if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
                 return null;
             }
-            result = plates.get(0).getEntity(query.getEntityClass());
+            result = plates.getFirst().getEntity(query.getEntityClass());
         }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, result == null ? 0 : 1);
         return result;
@@ -167,8 +166,8 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
                 if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
                 return null;
             }
-            Column<?, ?, ?> col = query.getFields().get(0).getColumn();
-            result = (F) plates.get(0).getValue(col);
+            Column<?, ?, ?> col = query.getFields().getFirst().getColumn();
+            result = (F) plates.getFirst().getValue(col);
         }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, result == null ? 0 : 1);
         return result;
@@ -183,8 +182,9 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
         return result;
     }
 
+    /** As the one without a propagation: the target has no transactions, it is done at once. */
     public <E extends Entity> E insert(BufferQueryInsert<E> query, Propagation propagation) {
-        throw new TargetDoesNotSupport();
+        return insert(query, false);
     }
 
     public <E extends Entity> int update(BufferQueryUpdate<E> query, boolean transaction) {
@@ -196,8 +196,9 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
         return result;
     }
 
+    /** As the one without a propagation: the target has no transactions, it is done at once. */
     public <E extends Entity> int update(BufferQueryUpdate<E> query, Propagation propagation) {
-        throw new TargetDoesNotSupport();
+        return update(query, false);
     }
 
     @SuppressWarnings("unchecked")
@@ -210,7 +211,7 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
         if (query.getJoins().isEmpty()) {
             results = entities.readFieldList(query);
         } else {
-            Column<?, ?, ?> col = query.getFields().get(0).getColumn();
+            Column<?, ?, ?> col = query.getFields().getFirst().getColumn();
             results = (List<F>) makeJoinJob(query, entities).stream().map(p -> p.getValue(col)).collect(Collectors.toList());
         }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, results.size());
@@ -264,8 +265,9 @@ public class MultiEntityTarget extends BaseTarget implements MultiEntity, Buffer
         return result;
     }
 
+    /** As the one without a propagation: the target has no transactions, it is done at once. */
     public <E extends Entity> int delete(BufferQueryDelete<E> query, Propagation propagation) {
-        throw new TargetDoesNotSupport();
+        return delete(query, false);
     }
 
     @Override

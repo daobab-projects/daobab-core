@@ -15,6 +15,10 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
+ * The {@code SUM} aggregate: sums the numeric column across the buffer, with one implementation per Java numeric
+ * type ({@code Integer}, {@code Long}, {@code Double}, {@code BigDecimal}, ...) dispatched by the column type.
+ * The framework contract is documented on {@link BufferFunction}.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class Sum extends BufferFunction<Object> {
@@ -63,6 +67,16 @@ public class Sum extends BufferFunction<Object> {
     @Override
     public FunctionType getType() {
         return FunctionType.AGGREGATED;
+    }
+
+    /** The column's value of every plate, nulls included. */
+    @SuppressWarnings("unchecked")
+    protected <T> List<T> values(Plates plates, Column<?, ?, ?> finalColumn) {
+        List<T> rv = new ArrayList<>(plates.size());
+        for (Plate plate : plates) {
+            rv.add((T) plate.getValue(finalColumn));
+        }
+        return rv;
     }
 
     protected Long sumLong(Plates plates, Column<?, ?, ?> finalColumn) {

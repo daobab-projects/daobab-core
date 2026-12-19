@@ -2,20 +2,44 @@ package io.daobab.converter.json.type;
 
 import io.daobab.converter.json.JsonConverter;
 
-import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 
+/**
+ * JSON converter for a {@code byte[]}: written as a quoted Base64 string (RFC 4648) and decoded back on read.
+ * Base64 is used because its alphabet ({@code A-Za-z0-9+/=}) contains no characters that need JSON escaping, so
+ * the output is always valid JSON and round-trips through the entity/plate reader unchanged.
+ * <p>
+ * Before 1.8.3 a {@code byte[]} was written in the BAIS form (ASCII runs kept verbatim, binary runs base-64 encoded
+ * after a {@code \b} marker), so JSON stored or sent by an earlier release is still read: a value carrying the
+ * {@code \b} marker, or one that is not valid Base64, is decoded as BAIS. An ASCII-only BAIS value that happens to
+ * be valid Base64 as well cannot be told apart and is read as Base64.
+ *
+ * @author Klaudiusz Wojtkowiak, (C) Elephant Software
+ */
+@SuppressWarnings("java:S1133")
 public class JsonByteArrayConverter extends JsonConverter<byte[]> {
+
     // Encodes a byte array to a string with BAIS encoding, which
     // preserves runs of ASCII characters unchanged.
     //
     // For simplicity, this method's base-64 encoding always encodes groups of
     // three bytes if possible (as four characters). This decision may
     // unfortunately cut off the beginning of some ASCII runs.
+    /**
+     * @deprecated the BAIS text form of Daobab before 1.8.3, written unquoted and so not valid JSON; a {@code byte[]}
+     * is written as quoted Base64 now. Kept so code compiled against an earlier release still links.
+     */
+    @Deprecated(since = "1.8.3", forRemoval = true)
     public static String convert(byte[] bytes) {
         return convert(bytes, true);
     }
 
+    /**
+     * @deprecated see {@link #convert(byte[])}
+     */
+    @Deprecated(since = "1.8.3", forRemoval = true)
     public static String convert(byte[] bytes, boolean allowControlChars) {
         StringBuilder sb = new StringBuilder();
         int i = 0;
@@ -64,14 +88,15 @@ public class JsonByteArrayConverter extends JsonConverter<byte[]> {
         return sb.toString();
     }
 
-    // Decodes a BAIS string back to a byte array.
+    /**
+     * Decodes a BAIS string - the form Daobab wrote a {@code byte[]} in before 1.8.3 - back to a byte array. Still
+     * used to read such JSON (see {@link #fromJson(String)}).
+     *
+     * @deprecated a {@code byte[]} is written as quoted Base64 now
+     */
+    @Deprecated(since = "1.8.3", forRemoval = true)
     public static byte[] convert(String s) {
-        byte[] b;
-        try {
-            b = s.getBytes("UTF8");
-        } catch (UnsupportedEncodingException e) {
-            throw new RuntimeException(e.getMessage());
-        }
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
         for (int i = 0; i < b.length - 1; ++i) {
             if (b[i] == '\b') {
                 int iOut = i++;
@@ -131,11 +156,20 @@ public class JsonByteArrayConverter extends JsonConverter<byte[]> {
 
     @Override
     public void toJson(StringBuilder sb, byte[] obj) {
-        sb.append(convert(obj));
+        sb.append(QUOTE).append(Base64.getEncoder().encodeToString(obj)).append(QUOTE);
     }
 
     @Override
+    @SuppressWarnings("removal")
     public byte[] fromJson(String json) {
-        return convert(json);
+        if (json.indexOf('\b') >= 0) {
+            return convert(json);
+        }
+        try {
+            return Base64.getDecoder().decode(json);
+        } catch (IllegalArgumentException notBase64) {
+            //written by a release before 1.8.3
+            return convert(json);
+        }
     }
 }

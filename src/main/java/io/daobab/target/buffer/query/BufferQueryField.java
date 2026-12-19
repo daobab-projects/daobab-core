@@ -21,6 +21,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
+ * A select of a single column from an in-memory target; {@code findMany()} returns its values.
+ *
+ * @param <E> the entity owning the column
+ * @param <F> the column's value type
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryField<E extends Entity, F> extends BufferQueryBase<E, BufferQueryField<E, F>> implements InnerQueryFieldsProvider<E, F>, FieldsProvider<F>, ColumnOrQuery<E, F, RelatedTo> {

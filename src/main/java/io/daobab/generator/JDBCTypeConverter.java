@@ -17,6 +17,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
+ * Maps a JDBC column type to the Java class the generator uses for it, with two levels of override: a global
+ * {@code jdbcType -> Class} table (customizable via {@link #setGeneralConversionFor}) and a per-{@code table.column}
+ * enforced type ({@link #setEnforcedTypeFor}). It also renders the JDBC type name and the TypeScript type of a
+ * Java class.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class JDBCTypeConverter {
@@ -26,6 +31,9 @@ public class JDBCTypeConverter {
     private final Map<String, Class<?>> enforcedTypes = new HashMap<>();
     private final Map<Integer, Class<?>> generalTypes;
 
+    /**
+     * Seeds the default {@code jdbcType -> Class} mapping.
+     */
     public JDBCTypeConverter() {
         generalTypes = new HashMap<>();
         generalTypes.put(Types.ARRAY, Object[].class);
@@ -70,103 +78,66 @@ public class JDBCTypeConverter {
 
     }
 
+    /** The name of a JDBC {@link Types} constant (e.g. {@code VARCHAR}), or an empty string when unknown. */
     public static String getDataBaseTypeName(int type) {
-        switch (type) {
-            case (Types.ARRAY):
-                return "ARRAY";
-            case (Types.BIGINT):
-                return "BIGINT";
-            case (Types.BINARY):
-                return "BINARY";
-            case (Types.BIT):
-                return "BIT";
-            case (Types.BLOB):
-                return "BLOB";
-            case (Types.BOOLEAN):
-                return "BOOLEAN";
-            case (Types.CHAR):
-                return "CHAR";
-            case (Types.CLOB):
-                return "CLOB";
-            case (Types.DATALINK):
-                return "DATALINK";
-            case (Types.DATE):
-                return "DATE";
-            case (Types.DECIMAL):
-                return "DECIMAL";
-            case (Types.DISTINCT):
-                return "DISTINCT";
-            case (Types.DOUBLE):
-                return "DOUBLE";
-            case (Types.FLOAT):
-                return "FLOAT";
-            case (Types.INTEGER):
-                return "INTEGER";
-            case (Types.JAVA_OBJECT):
-                return "JAVA_OBJECT";
-            case (Types.LONGNVARCHAR):
-                return "LONGNVARCHAR";
-            case (Types.LONGVARBINARY):
-                return "LONGVARBINARY";
-            case (Types.LONGVARCHAR):
-                return "LONGVARCHAR";
-            case (Types.NCHAR):
-                return "NCHAR";
-            case (Types.NCLOB):
-                return "NCLOB";
-            case (Types.NULL):
-                return "NULL";
-            case (Types.NUMERIC):
-                return "NUMERIC";
-            case (Types.NVARCHAR):
-                return "NVARCHAR";
-            case (Types.OTHER):
-                return "OTHER";
-            case (Types.REAL):
-                return "REAL";
-            case (Types.REF):
-                return "REF";
-            case (Types.REF_CURSOR):
-                return "REF_CURSOR";
-            case (Types.ROWID):
-                return "ROWID";
-            case (Types.SMALLINT):
-                return "SMALLINT";
-            case (Types.SQLXML):
-                return "SQLXML";
-            case (Types.STRUCT):
-                return "STRUCT";
-            case (Types.TIME):
-                return "TIME";
-            case (Types.TIME_WITH_TIMEZONE):
-                return "TIME_WITH_TIMEZONE";
-            case (Types.TIMESTAMP):
-                return "TIMESTAMP";
-            case (Types.TIMESTAMP_WITH_TIMEZONE):
-                return "TIMESTAMP_WITH_TIMEZONE";
-            case (Types.TINYINT):
-                return "TINYINT";
-            case (Types.VARBINARY):
-                return "VARBINARY";
-            case (Types.VARCHAR):
-                return "VARCHAR";
-            default:
-                return "";
-        }
+        return switch (type) {
+            case (Types.ARRAY) -> "ARRAY";
+            case (Types.BIGINT) -> "BIGINT";
+            case (Types.BINARY) -> "BINARY";
+            case (Types.BIT) -> "BIT";
+            case (Types.BLOB) -> "BLOB";
+            case (Types.BOOLEAN) -> "BOOLEAN";
+            case (Types.CHAR) -> "CHAR";
+            case (Types.CLOB) -> "CLOB";
+            case (Types.DATALINK) -> "DATALINK";
+            case (Types.DATE) -> "DATE";
+            case (Types.DECIMAL) -> "DECIMAL";
+            case (Types.DISTINCT) -> "DISTINCT";
+            case (Types.DOUBLE) -> "DOUBLE";
+            case (Types.FLOAT) -> "FLOAT";
+            case (Types.INTEGER) -> "INTEGER";
+            case (Types.JAVA_OBJECT) -> "JAVA_OBJECT";
+            case (Types.LONGNVARCHAR) -> "LONGNVARCHAR";
+            case (Types.LONGVARBINARY) -> "LONGVARBINARY";
+            case (Types.LONGVARCHAR) -> "LONGVARCHAR";
+            case (Types.NCHAR) -> "NCHAR";
+            case (Types.NCLOB) -> "NCLOB";
+            case (Types.NULL) -> "NULL";
+            case (Types.NUMERIC) -> "NUMERIC";
+            case (Types.NVARCHAR) -> "NVARCHAR";
+            case (Types.OTHER) -> "OTHER";
+            case (Types.REAL) -> "REAL";
+            case (Types.REF) -> "REF";
+            case (Types.REF_CURSOR) -> "REF_CURSOR";
+            case (Types.ROWID) -> "ROWID";
+            case (Types.SMALLINT) -> "SMALLINT";
+            case (Types.SQLXML) -> "SQLXML";
+            case (Types.STRUCT) -> "STRUCT";
+            case (Types.TIME) -> "TIME";
+            case (Types.TIME_WITH_TIMEZONE) -> "TIME_WITH_TIMEZONE";
+            case (Types.TIMESTAMP) -> "TIMESTAMP";
+            case (Types.TIMESTAMP_WITH_TIMEZONE) -> "TIMESTAMP_WITH_TIMEZONE";
+            case (Types.TINYINT) -> "TINYINT";
+            case (Types.VARBINARY) -> "VARBINARY";
+            case (Types.VARCHAR) -> "VARCHAR";
+            default -> "";
+        };
 
     }
 
+    /** The TypeScript type ({@code string}/{@code number}/{@code Date}/{@code boolean}/{@code any}) of a Java class. */
     public static String convertToTS(Class<?> clazz) {
         if (clazz.equals(String.class)) return "string";
         if (Number.class.isAssignableFrom(clazz)) return "number";
         if (isOneOf(clazz, Date.class, Timestamp.class, Date.class, Time.class)) return "Date";
-        if (clazz.isInstance(Object[].class)) return "any[]";
-        if (clazz.isInstance(byte[].class)) return "any";
+        if (clazz.equals(byte[].class)) return "any";
+        if (clazz.isArray()) return "any[]";
         if (isOneOf(clazz, Boolean.class, boolean.class)) return "boolean";
         return "any";
 
     }
 
+    /** Whether {@code clazz} equals one of the given classes. */
     public static boolean isOneOf(Class<?> clazz, Class... classes) {
         if (clazz == null || classes == null) return false;
         for (Class<?> c : classes) {
@@ -185,16 +156,19 @@ public class JDBCTypeConverter {
         return tableName + "." + columnName;
     }
 
+    /** Forces the Java type for a specific {@code table.column}, overriding the general mapping. */
     public JDBCTypeConverter setEnforcedTypeFor(final String tableName, final String columnName, final Class<?> enforcedType) {
         enforcedTypes.put(getTableDotColumn(tableName, columnName), enforcedType);
         return this;
     }
 
+    /** Overrides the Java type mapped to a JDBC type globally. */
     public JDBCTypeConverter setGeneralConversionFor(int jdbcType, final Class<?> enforcedType) {
         generalTypes.put(jdbcType, enforcedType);
         return this;
     }
 
+    /** The Java class for the given column (honoring an enforced type, then the general mapping). */
     public Class<?> convert(String tableName, String columnName, int type, Integer size, Integer precision) {
         String tableDotColumn = getTableDotColumn(tableName, columnName);
 
@@ -222,6 +196,7 @@ public class JDBCTypeConverter {
         return convert(tableDotColumn, type);
     }
 
+    /** Whether the JDBC type is a numeric one. */
     public boolean isNumeric(int type) {
         switch (type) {
             case (Types.BIGINT):
@@ -239,10 +214,12 @@ public class JDBCTypeConverter {
         }
     }
 
+    /** The Java class for a generated column of the given table. */
     public Class<?> convert(String tableName, GenerateColumn generateColumn) {
         return convert(getTableDotColumn(tableName, generateColumn.getColumnName()), generateColumn.getDataType());
     }
 
+    /** The Java class for {@code table.column}: the enforced type if any, otherwise the general mapping ({@code Object} when unknown). */
     public Class<?> convert(String tableDotColumn, int type) {
         if (enforcedTypes.containsKey(tableDotColumn)) {
             return enforcedTypes.get(tableDotColumn);

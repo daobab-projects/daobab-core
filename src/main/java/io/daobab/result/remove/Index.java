@@ -126,14 +126,24 @@ public abstract class Index<E extends Entity, F> {
     public abstract List<Number> filterPk(Operator operator, Object key);
 
 
+    /** Removes the key, or every key of a collection (an IN list), from the map. */
+    private static void removeKeys(Map<?, ?> map, Object key) {
+        if (key instanceof Collection<?> keys) {
+            keys.forEach(map::remove);
+        } else {
+            map.remove(key);
+        }
+    }
+
     public List<E> filterNegative(Operator operator, Object key1) {
         F key = (F) key1;
         NavigableMap<F, List<E>> subManyMap;
         switch (operator) {
             case IN:
             case EQ: {
-                subManyMap = fieldEntitiesMap;
-                subManyMap.remove(key);
+                //a copy: removing from the index map itself dropped the key from the index for every later query
+                subManyMap = new TreeMap<>(fieldEntitiesMap);
+                removeKeys(subManyMap, key1);
                 return toPkList(subManyMap, nullValuesEntities);
             }
             case GT: {
@@ -165,8 +175,8 @@ public abstract class Index<E extends Entity, F> {
         switch (operator) {
             case IN:
             case EQ: {
-                subManyMap = fieldPkMap;
-                subManyMap.remove(key);
+                subManyMap = new TreeMap<>(fieldPkMap);
+                removeKeys(subManyMap, key1);
                 return toPkList2(subManyMap, nullValuesPk);
             }
             case GT: {

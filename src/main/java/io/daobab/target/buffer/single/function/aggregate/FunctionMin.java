@@ -29,7 +29,7 @@ public class FunctionMin extends AggregateFunction {
                 .map(c -> new BigDecimal(c.toString()))
                 .collect(Collectors.toList());
 
-        BigDecimal rv = fields.stream().reduce(new BigDecimal(0), BigDecimal::min);
-        return String.valueOf(rv);
+        //no starting value: starting from 0 made the minimum of positive values 0; without any value it is null
+        return fields.stream().reduce(BigDecimal::min).map(String::valueOf).orElse(null);
     }
 }

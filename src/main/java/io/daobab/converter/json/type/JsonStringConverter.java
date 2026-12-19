@@ -3,6 +3,12 @@ package io.daobab.converter.json.type;
 import io.daobab.converter.json.JsonConverter;
 import io.daobab.error.DaobabException;
 
+/**
+ * JSON converter for {@link String}: written as a quoted, escaped JSON string (control characters,
+ * quotes and backslashes escaped, non-ASCII emitted as {@code \\uXXXX}) and unescaped on read.
+ *
+ * @author Klaudiusz Wojtkowiak, (C) Elephant Software
+ */
 public class JsonStringConverter extends JsonConverter<String> {
     @Override
     public void toJson(StringBuilder sb, String obj) {
@@ -23,10 +29,7 @@ public class JsonStringConverter extends JsonConverter<String> {
 
         for (int i = 0; i < input.length(); i++) {
             char ch = input.charAt(i);
-            int chx = (int) ch;
-
-            // let's not put any nulls in our strings
-            assert (chx != 0);
+            int chx = ch;
 
             if (ch == '\n') {
                 output.append("\\n");
@@ -42,9 +45,8 @@ public class JsonStringConverter extends JsonConverter<String> {
                 output.append("\\b");
             } else if (ch == '\f') {
                 output.append("\\f");
-            } else if (chx >= 0x10000) {
-                assert false : "Java stores as u16, so it should never give us a character that's bigger than 2 bytes. It literally can't.";
-            } else if (chx > 127) {
+            } else if (chx < 0x20 || chx > 127) {
+                //every remaining control character has to be escaped as well, otherwise the output is not valid JSON
                 output.append(String.format("\\u%04x", chx));
             } else {
                 output.append(ch);
@@ -81,11 +83,11 @@ public class JsonStringConverter extends JsonConverter<String> {
 
                     // expect 4 digits
                     if (i + 4 > input.length()) {
-                        throw new DaobabException("Not enough unicode digits! ");
+                        throw new DaobabException("Not enough Unicode digits! ");
                     }
                     for (char x : input.substring(i, i + 4).toCharArray()) {
-                        if (!Character.isLetterOrDigit(x)) {
-                            throw new DaobabException("Bad character in unicode escape.");
+                        if (Character.digit(x, 16) < 0) {
+                            throw new DaobabException("Bad character in Unicode escape.");
                         }
                         hex.append(Character.toLowerCase(x));
                     }

@@ -9,18 +9,21 @@ import java.util.*;
 
 public class EntityBufferGenerator {
 
-    private static final int size = 1000000;
+    //100k keeps the smoke/benchmark builds meaningful but CI-friendly; calculateIndexes now actually builds
+    //the indexes (it used to silently build empty ones), so 1,000,000 made ProjectionBoxTest take ~1 minute
+    private static final int size = 100000;
     private final List<String> rates = Arrays.asList("perfect", "very good", "good", "medium", "poor", "disaster");
 
     public Entities<Film> getFilms(){
         List<Film> filmList = new ArrayList<>();
         for (int i = 1; i <= size; i++) {
-            Film film = new Film();
-            film.setFilmId(i);
-            film.setDescription("sss");
-            film.setRating(randomString(rates));
-            film.setRentalRate(randomBigDecimal(new BigDecimal(10), new BigDecimal(20)));
-            film.setLength(randomInt(60, 120));
+            //Table is immutable: each setter returns a new entity, so chain them
+            Film film = new Film()
+                    .setFilmId(i)
+                    .setDescription("sss")
+                    .setRating(randomString(rates))
+                    .setRentalRate(randomBigDecimal(new BigDecimal(10), new BigDecimal(20)))
+                    .setLength(randomInt(60, 120));
             filmList.add(film);
         }
         Collections.shuffle(filmList);
@@ -35,12 +38,13 @@ public class EntityBufferGenerator {
     public Entities<Film> getFilms2() {
         List<Film> filmList = new ArrayList<>();
         for (int i = 1; i <= 10; i++) {
-            Film film = new Film();
-            film.setFilmId(i);
-            film.setDescription("sss");
-            film.setRating(randomString(rates));
-            film.setRentalRate(randomBigDecimal(new BigDecimal(10), new BigDecimal(20)));
-            film.setLength(randomInt(60, 120));
+            //Table is immutable: each setter returns a new entity, so chain them
+            Film film = new Film()
+                    .setFilmId(i)
+                    .setDescription("sss")
+                    .setRating(randomString(rates))
+                    .setRentalRate(randomBigDecimal(new BigDecimal(10), new BigDecimal(20)))
+                    .setLength(randomInt(60, 120));
             filmList.add(film);
         }
 //        Collections.shuffle(filmList);

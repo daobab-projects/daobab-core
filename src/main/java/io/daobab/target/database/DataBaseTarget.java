@@ -1,7 +1,6 @@
 package io.daobab.target.database;
 
 import io.daobab.dict.DictDatabaseType;
-import io.daobab.error.DaobabException;
 import io.daobab.error.DaobabSQLException;
 import io.daobab.error.MandatoryColumn;
 import io.daobab.error.MandatoryEntity;
@@ -9,7 +8,6 @@ import io.daobab.model.Column;
 import io.daobab.model.Entity;
 import io.daobab.statement.where.WhereAnd;
 import io.daobab.target.BaseTarget;
-import io.daobab.target.QueryHandler;
 import io.daobab.target.database.connection.JDBCResultSetReader;
 import io.daobab.target.database.connection.ResultSetReader;
 import io.daobab.target.database.converter.DatabaseConverterManager;
@@ -19,22 +17,27 @@ import io.daobab.target.database.meta.MetaDataBaseTarget;
 import io.daobab.target.database.meta.MetaDataTables;
 import io.daobab.target.database.meta.table.MetaColumn;
 import io.daobab.target.database.meta.table.MetaTable;
-import io.daobab.target.database.query.DataBaseQueryDelete;
-import io.daobab.target.database.query.DataBaseQueryInsert;
-import io.daobab.target.database.query.DataBaseQueryUpdate;
-import io.daobab.transaction.Propagation;
-import io.daobab.transaction.TransactionIndicator;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.BiFunction;
 
 /**
+ * The base of a database target. Extend it, supply the {@link DataSource} and the entities, then query through
+ * the inherited {@link QueryTarget} methods:
+ * <pre>{@code
+ * public class ShopDb extends DataBaseTarget implements ShopTables {
+ *     protected DataSource initDataSource() { return dataSource; }
+ *     protected List<Entity> initTables()   { return List.of(tabCustomer, tabOrder); }
+ * }
+ * }</pre>
+ * The data source is opened lazily, on first use; the database type is then detected and its date converter
+ * chosen.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
-public abstract class DataBaseTarget extends BaseTarget implements DataBaseTargetLogic, MetaDataTables {
+public abstract class DataBaseTarget extends BaseTarget implements DataBaseTargetLogic, MetaDataTables, FrozenQueryBufferProvider {
 
     String dataBaseProductName;
     String dataBaseMajorVersion;
@@ -48,11 +51,12 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
     private final DatabaseConverterManager converterManager;
     private final ResultSetReader resultSetReader;
     private DatabaseDateConverter databaseDateConverter;
+    private final FrozenQueryBuffer frozenQueryBuffer;
 
     protected DataBaseTarget() {
         converterManager = new DatabaseConverterManager(this);
         resultSetReader = new JDBCResultSetReader();
-
+        frozenQueryBuffer = new FrozenQueryBuffer();
     }
 
 
@@ -66,14 +70,17 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return sql;
     }
 
+    /** Logs every executed SQL when enabled. */
     @Override
     public void setShowSql(boolean enable) {
         this.sql = enable;
     }
 
 
+    /** Supplies the data source; called once, on first use. */
     protected abstract DataSource initDataSource();
 
+    /** Supplies the entities (tables) this target serves; called once, on first use. */
     protected abstract List<Entity> initTables();
 
     @Override
@@ -118,7 +125,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
                 setDatabaseDateConverter(new DatabaseDateConverterOracle());
             } else if (meta.getDatabaseProductName().startsWith(DictDatabaseType.MicrosoftSQL)) {
                 setDatabaseDateConverter(new DatabaseDateConverterMicrosoftSql());
-            } else if (DictDatabaseType.ORACLE.equals(meta.getDatabaseProductName())) {
+            } else if (DictDatabaseType.MYSQL.equals(meta.getDatabaseProductName())) {
                 setDatabaseDateConverter(new DatabaseDateConverterMySql());
             } else if (DictDatabaseType.PostgreSQL.equals(meta.getDatabaseProductName())) {
                 setDatabaseDateConverter(new DatabaseDateConverterPostgreSql());
@@ -134,11 +141,16 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return dataSource;
     }
 
+    /**
+     * Sets the data source directly, instead of {@link #initDataSource()}. The database detection that
+     * {@link #getDataSource()} runs on first use is then skipped.
+     */
     public void setDataSource(DataSource dataSource) {
         this.dataSource = dataSource;
     }
 
 
+    /** The database product name as reported by the JDBC driver (connects first, if needed). */
     public String getDataBaseProductName() {
         if (dataBaseProductName == null) {
             getDataSource();
@@ -166,34 +178,8 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         this.dataBaseMinorVersion = dataBaseMinorVersion;
     }
 
-    public <E extends Entity> int delete(DataBaseQueryDelete<E> query, Propagation propagation) {
-        return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).delete(query, transaction));
-    }
-
-    public <E extends Entity> int update(DataBaseQueryUpdate<E> query, Propagation propagation) {
-        return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).update(query, transaction));
-    }
-
-    public <E extends Entity> E insert(DataBaseQueryInsert<E> query, Propagation propagation) {
-        return handleTransactionalTarget(this, propagation, (target, transaction) -> ((QueryDataBaseHandler) target).insert(query, transaction));
-    }
-
-    public <Y, T extends TransactionalTarget> Y handleTransactionalTarget(T target, Propagation propagation, BiFunction<QueryHandler, Boolean, Y> jobToDo) {
-        TransactionIndicator indicator = propagation.mayBeProceeded(target);
-        switch (indicator) {
-            case EXECUTE_WITHOUT: {
-                return jobToDo.apply(target, false);
-            }
-            case START_NEW_JUST_FOR_IT: {
-                return target.wrapTransaction(t -> jobToDo.apply(t.getSourceTarget(), true));
-            }
-            case GO_AHEAD: {
-                return jobToDo.apply(target, true);
-            }
-        }
-        throw new DaobabException("Problem related to specific propagation and transaction");
-    }
-
+    //delete/update/insert under a Propagation and handleTransactionalTarget are inherited: they are defaulted in
+    //DataBaseTargetLogic and TransactionalTarget, so a plain target and an open transaction share one implementation
 
     public String getSchemaName() {
         return schemaName;
@@ -203,6 +189,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         this.schemaName = schemaName;
     }
 
+    /** The database's own metadata (tables, columns, ...), queryable like any other target. */
     public MetaData getMetaData() {
         if (metaData == null) {
             try {
@@ -214,6 +201,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return metaData;
     }
 
+    /** The database metadata of the column (type, size, nullability, ...), or {@code null}. */
     public MetaColumn getMetaDataForColumn(Column<?, ?, ?> column) {
         if (column == null) throw new MandatoryColumn();
         return getMetaData().select(tabMetaColumn).where(new WhereAnd()
@@ -222,6 +210,7 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
                 .findOne();
     }
 
+    /** The database metadata of the entity's table, or {@code null}. */
     public <E extends Entity> MetaTable getMetaDataForTable(E entity) {
         if (entity == null) throw new MandatoryEntity();
         return getMetaData().select(tabMetaTable)
@@ -252,7 +241,14 @@ public abstract class DataBaseTarget extends BaseTarget implements DataBaseTarge
         return databaseDateConverter;
     }
 
+    /** Overrides the date/time conversion chosen from the detected database type. */
     public void setDatabaseDateConverter(DatabaseDateConverter databaseDateConverter) {
         this.databaseDateConverter = databaseDateConverter;
+    }
+
+
+    @Override
+    public FrozenQueryBuffer getFrozenQueryBuffer() {
+        return frozenQueryBuffer;
     }
 }

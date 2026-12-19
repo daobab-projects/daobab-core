@@ -17,6 +17,9 @@ import static io.daobab.model.IdGeneratorType.*;
 
 
 /**
+ * An insert into an in-memory target; nothing changes until {@link #execute()}.
+ *
+ * @param <E> the inserted entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E, BufferQueryInsert<E>> {
@@ -55,8 +58,10 @@ public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E
             idgeneratorType = pk.getIdGeneratorType();
             if (SEQUENCE.equals(idgeneratorType)) {
                 setSequenceName(pk.getSequenceName());
-            } else if (GENERATOR.equals(idgeneratorType)) {
+            } else if (GENERATOR.equals(idgeneratorType) && pk.getId() == null) {
+                //an entity is immutable: the one with the generated key is the entity of the insert
                 entity = (E) pk.colID().setValue((RelatedTo) entity, target.getPrimaryKeyGenerator(pk).generateId(target));
+                setEntity(entity);
             }
 
             setIdGenerator(idgeneratorType);
@@ -96,7 +101,7 @@ public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E
         }
 
         if (!getTarget().equals(query.getTarget())) {
-            throw new DaobabException("Insert and select query has to have the same target.");
+            throw new DaobabException("Insert and select queries must have the same target.");
         }
 
         return this;
@@ -111,16 +116,23 @@ public final class BufferQueryInsert<E extends Entity> extends BufferQueryBase<E
         return this;
     }
 
+    /**
+     * Runs the insert, in a transaction of its own when {@code transaction} is {@code true}.
+     *
+     * @return the inserted entity, carrying the generated primary key (if any)
+     */
     public E execute(boolean transaction) {
         return getTarget().insert(this, transaction);
     }
 
+    /** Runs the insert under the given {@link Propagation}. */
     public E execute(Propagation propagation) {
         return getTarget().insert(this, propagation);
     }
 
+    /** Runs the insert; returns the inserted entity, carrying the generated primary key (if any). */
     public E execute() {
-        return getTarget().insert(this, Propagation.SUPPORTS);
+        return getTarget().insert(this, Propagation.REQUIRED);
     }
 
     @SuppressWarnings("rawtypes")

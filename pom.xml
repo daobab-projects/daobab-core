@@ -1,8 +1,8 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>io.daobab</groupId>
-  <artifactId>daobab-core</artifactId>
-    <version>1.8.1</version>
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>io.daobab</groupId>
+    <artifactId>daobab-core</artifactId>
+    <version>1.9.0</version>
     <name>Daobab</name>
     <url>http://www.daobab.io</url>
     <description>Daobab Java ORM</description>
@@ -12,16 +12,23 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>${project.build.sourceEncoding}</project.reporting.outputEncoding>
         <!-- Java version -->
-        <java.version>1.8</java.version>
-        <java.version.source>1.8</java.version.source>
-        <java.version.target>1.8</java.version.target>
+        <java.version>21</java.version>
+        <java.version.source>21</java.version.source>
+        <java.version.target>21</java.version.target>
         <!-- Manifest data -->
         <manifest.name>Klaudiusz Wojtkowiak Elephant Software Daobab</manifest.name>
         <!-- Plugins versions -->
-        <plugin.jar.version>3.7.0</plugin.jar.version>
-        <maven.compiler.source>1.8</maven.compiler.source>
-        <maven.compiler.target>1.8</maven.compiler.target>
+        <plugin.jar.version>3.5.1</plugin.jar.version>
+        <plugin.compiler.version>3.16.0</plugin.compiler.version>
+        <plugin.surefire.version>3.7.0</plugin.surefire.version>
+        <plugin.source.version>3.4.0</plugin.source.version>
+        <plugin.javadoc.version>3.12.0</plugin.javadoc.version>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <!-- Benchmarks -->
+        <jmh.version>1.37</jmh.version>
     </properties>
+
 
     <licenses>
         <license>
@@ -40,15 +47,23 @@
 
     <scm>
         <url>https://github.com/daobab-projects/daobab-core</url>
+        <connection>scm:git:https://github.com/daobab-projects/daobab-core.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/daobab-projects/daobab-core.git</developerConnection>
         <tag>HEAD</tag>
     </scm>
 
+    <!-- no distributionManagement: OSSRH (oss.sonatype.org) was shut down on 30 June 2025, and publishing goes through
+         the Central Portal with the central-publishing-maven-plugin of the release profile (mvn -Prelease deploy).
+         It needs a Central Portal user token in settings.xml under the server id 'central'. -->
+
+
     <dependencies>
+
         <!-- https://mvnrepository.com/artifact/org.slf4j/slf4j-api -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>1.7.33</version>
+            <version>2.0.20</version>
             <scope>compile</scope>
         </dependency>
 
@@ -56,11 +71,11 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>
-            <version>5.8.2</version>
+            <version>6.1.3</version>
             <scope>test</scope>
         </dependency>
-
     </dependencies>
+
 
     <build>
         <finalName>${project.artifactId}</finalName>
@@ -68,19 +83,29 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>2.3.2</version>
+                <version>${plugin.compiler.version}</version>
                 <configuration>
                     <source>${maven.compiler.source}</source>
                     <target>${maven.compiler.target}</target>
-
+                    <!-- daobab ships its own annotation processor (registered in META-INF/services),
+                         which must not run while daobab itself is being compiled -->
+                    <proc>none</proc>
                 </configuration>
+            </plugin>
+
+            <!-- pinned: without a version the build takes whatever surefire the running Maven
+                 defaults to, which makes an offline build fail on a Maven upgrade -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>${plugin.surefire.version}</version>
             </plugin>
 
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
-                <version>3.2.0</version>
+                <version>${plugin.jar.version}</version>
                 <configuration>
                     <archive>
 
@@ -106,7 +131,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-source-plugin</artifactId>
-                <version>3.2.1</version>
+                <version>${plugin.source.version}</version>
                 <executions>
                     <execution>
                         <id>attach-sources</id>
@@ -117,12 +142,151 @@
                 </executions>
             </plugin>
 
+            <!-- include javadoc -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>${plugin.javadoc.version}</version>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                        <configuration>
+                            <failOnError>false</failOnError>
+                            <additionalOptions>-Xdoclint:none</additionalOptions>
+                            <additionalJOption>-Xdoclint:none</additionalJOption>
+                        </configuration>
+                    </execution>
+                </executions>
+                <configuration>
+                    <minmemory>128m</minmemory>
+                    <maxmemory>1g</maxmemory>
+                    <!-- stop the plugin from probing target/javadoc-bundle-options as an offline link
+                         ("Error fetching link ... Ignored it." noise) -->
+                    <detectOfflineLinks>false</detectOfflineLinks>
+                    <additionalJOption>-Xdoclint:none</additionalJOption>
+                </configuration>
+            </plugin>
+
+
+            <!-- artifacts are signed in the release profile only: signing here made every 'mvn install' need GPG -->
+
         </plugins>
     </build>
 
 
+    <reporting>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>${plugin.javadoc.version}</version>
+                <configuration>
+                    <stylesheetfile>${basedir}/src/main/javadoc/stylesheet.css</stylesheetfile>
+                    <show>public</show>
+                    <detectOfflineLinks>false</detectOfflineLinks>
+                    <additionalJOption>-Xdoclint:none</additionalJOption>
+                </configuration>
+            </plugin>
+        </plugins>
+    </reporting>
+
 
     <profiles>
+        <!-- JMH performance benchmarks: sources in src/benchmark/java, compiled and run only with this profile.
+             Usage: mvn -Pbenchmark clean test-compile exec:exec
+             A subset: mvn -Pbenchmark clean test-compile exec:exec "-Dbenchmark.include=io.daobab.benchmark.EntityBenchmark.*"
+             Note: benchmarking leaves the JMH classes in target/test-classes - run 'mvn clean' before a regular build. -->
+        <profile>
+            <id>benchmark</id>
+            <properties>
+                <benchmark.include>io.daobab.benchmark..*</benchmark.include>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>org.openjdk.jmh</groupId>
+                    <artifactId>jmh-core</artifactId>
+                    <version>${jmh.version}</version>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.9.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-benchmark-sources</id>
+                                <phase>generate-test-sources</phase>
+                                <goals>
+                                    <goal>add-test-source</goal>
+                                </goals>
+                                <configuration>
+                                    <sources>
+                                        <source>src/benchmark/java</source>
+                                    </sources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <version>${plugin.compiler.version}</version>
+                        <configuration combine.self="override">
+                            <source>${maven.compiler.source}</source>
+                            <target>${maven.compiler.target}</target>
+                            <!-- same effect as the base -proc:none: daobab's own annotation processor
+                                 must not run while daobab itself is being compiled -->
+                            <proc>none</proc>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>default-testCompile</id>
+                                <goals>
+                                    <goal>testCompile</goal>
+                                </goals>
+                                <configuration>
+                                    <!-- the JMH annotation processor generates the benchmark harness classes -->
+                                    <proc>full</proc>
+                                    <annotationProcessorPaths>
+                                        <path>
+                                            <groupId>org.openjdk.jmh</groupId>
+                                            <artifactId>jmh-generator-annprocess</artifactId>
+                                            <version>${jmh.version}</version>
+                                        </path>
+                                    </annotationProcessorPaths>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.8.0</version>
+                        <configuration>
+                            <!-- the same JDK the build runs on, not whatever 'java' is on the PATH -->
+                            <executable>${java.home}/bin/java</executable>
+                            <classpathScope>test</classpathScope>
+                            <arguments>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>org.openjdk.jmh.Main</argument>
+                                <argument>${benchmark.include}</argument>
+                            </arguments>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- Publishing to Maven Central (maintainer only). Everyone else just runs 'mvn install': it builds the jar,
+             sources and javadoc without GPG or any credentials.
+             Release: mvn clean deploy -Prelease  (interactively, without -B, so gpg can ask for the key passphrase)
+             Needs: the signing key in GPG and a Central Portal user token in ~/.m2/settings.xml, server id 'central'. -->
         <profile>
             <id>release</id>
             <build>
@@ -131,7 +295,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-source-plugin</artifactId>
-                        <version>3.2.1</version>
+                        <version>${plugin.source.version}</version>
                         <executions>
                             <execution>
                                 <id>attach-sources</id>
@@ -141,7 +305,56 @@
                             </execution>
                         </executions>
                     </plugin>
-
+                    <!-- include javadoc -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <version>${plugin.javadoc.version}</version>
+                        <configuration>
+                            <additionalJOptions>
+                                <additionalJOption>-Xdoclint:none</additionalJOption>
+                            </additionalJOptions>
+                            <additionalOptions>
+                                <additionalOption>-Xdoclint:none</additionalOption>
+                            </additionalOptions>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- Sign artifacts -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <!-- Run it interactively (no -B): in batch mode, without a passphrase given, the plugin passes
+                             "pinentry-mode error" and gpg cannot ask for the key passphrase ("signing failed: No
+                             pinentry"). For a batch build supply the passphrase in the MAVEN_GPG_PASSPHRASE variable. -->
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- publishing to Maven Central through the Central Portal, which replaced OSSRH -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                        </configuration>
+                    </plugin>
                 </plugins>
             </build>
         </profile>

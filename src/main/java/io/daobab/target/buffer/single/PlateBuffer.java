@@ -6,7 +6,9 @@ import io.daobab.error.BufferedOperationAllowedOnlyForSingleEntityColumns;
 import io.daobab.model.*;
 import io.daobab.query.base.Query;
 import io.daobab.statement.condition.Limit;
-import io.daobab.statement.condition.base.OrderComparatorPlate;
+import io.daobab.statement.condition.base.OrderDirection;
+import io.daobab.statement.condition.base.OrderField;
+import io.daobab.statement.condition.base.RowOrdering;
 import io.daobab.target.buffer.function.BufferFunctionManager;
 import io.daobab.target.buffer.nonheap.PlateBufferIndexed;
 import io.daobab.target.buffer.query.*;
@@ -23,6 +25,7 @@ import io.daobab.transaction.Propagation;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -73,14 +76,13 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         getAccessProtector().validateEntityAllowedFor(query.getEntityName(), OperationType.READ);
         getAccessProtector().removeViolatedInfoColumns3(query.getFields(), OperationType.READ);
         if (isStatisticCollectingEnabled()) getStatisticCollector().send(query);
-        Plates rv = new PlateBuffer(filter(query));
-        rv.orderAndLimit(query);
+        Plates rv = new PlateBuffer(filter(query)).orderAndLimit(query);
         if (rv.isEmpty()) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
         }
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 1);
-        return (E1) rv.get(0);
+        return (E1) rv.getFirst();
     }
 
     @Override
@@ -94,8 +96,7 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
             rrv.add(i, plateList.get(i).getEntity(query.getEntityClass()));
         }
 
-        EntityList<E> rv = new EntityList<>(rrv, query.getEntityClass());
-        rv.orderAndLimit(query);
+        Entities<E> rv = new EntityList<>(rrv, query.getEntityClass()).orderAndLimit(query);
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, rv.size());
         return rv;
     }
@@ -127,7 +128,7 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
 
     private Plate readPlateFromBuffer(BufferQueryPlate query) {
         PlateBuffer plateBuffer = resultPlateList(query);
-        return plateBuffer.isEmpty() ? null : plateBuffer.get(0);
+        return plateBuffer.isEmpty() ? null : plateBuffer.getFirst();
     }
 
     @SuppressWarnings("unchecked")
@@ -140,7 +141,7 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         }
         matched = new BufferFunctionManager().applyFunctions(matched, query.getFunctionMap());
         Plates elements = matched.orderAndLimit(query);
-        Column<E, F, R> firstColumn = query.getFields().get(0).getColumn();
+        Column<E, F, R> firstColumn = query.getFields().getFirst().getColumn();
         List<F> results = elements.stream().map(e -> firstColumn.getValueOf((R) e)).collect(Collectors.toList());
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, results.size());
         return results;
@@ -155,13 +156,13 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
         }
-        Plate el = matched.orderAndLimit(query).get(0);
+        Plate el = matched.orderAndLimit(query).getFirst();
         if (el == null) {
             if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 0);
             return null;
         }
 
-        Column<E, F, R> col = query.getFields().get(0).getColumn();
+        Column<E, F, R> col = query.getFields().getFirst().getColumn();
         F rv = col.getValueOf((R) el);
         if (isStatisticCollectingEnabled()) getStatisticCollector().received(query, 1);
         return rv;
@@ -169,14 +170,25 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
 
     public Plates orderAndLimit(Query<?, ?, ?> query) {
         if (query == null) return this;
-        if (size() > 1 && query.getOrderBy() != null) {
-            PlateBuffer copy = new PlateBuffer(this);
-            OrderComparatorPlate comparator = new OrderComparatorPlate(query.getOrderBy().toOrderFieldList());
-            copy.sort(comparator);
-            return copy.limit(query);
-        } else {
-            return limit(query);
+        if (query.getOrderBy() == null) {
+            //without an order the limit was already applied while filtering (PlateBufferIndexed.finalFilter),
+            //so applying it again here would skip the offset a second time
+            return this;
         }
+        //each row's order values are read once and a small limit keeps only the rows it needs (RowOrdering)
+        @SuppressWarnings("rawtypes")
+        List<OrderField> orderFields = query.getOrderBy().toOrderFieldList();
+        List<Function<Plate, Object>> readers = new ArrayList<>(orderFields.size());
+        boolean[] ascending = new boolean[orderFields.size()];
+        for (int k = 0; k < orderFields.size(); k++) {
+            @SuppressWarnings("unchecked")
+            OrderField<?, ?, RelatedTo> orderField = orderFields.get(k);
+            readers.add(plate -> plate.getValue(orderField.getField()));
+            ascending[k] = OrderDirection.ORDERASC.equals(orderField.getDirection());
+        }
+        Limit limit = query.getLimit();
+        return new PlateBuffer(RowOrdering.orderAndLimit(this, readers, ascending,
+                limit == null ? 0 : limit.getOffset(), limit == null ? 0 : limit.getLimit()));
     }
 
     @Override
@@ -184,10 +196,11 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         if (query == null) return this;
         if (query.getLimit() != null) {
             Limit limit = query.getLimit();
-            if (limit.getOffset() + limit.getLimit() < size()) {
-                return new PlateBuffer(subList(limit.getOffset(), limit.getOffset() + limit.getLimit()));
-            } else if (limit.getOffset() > 0) {
-                return new PlateBuffer(subList(limit.getOffset(), size()));
+            //a limit of 0 means "no limit" (only an offset), the same as in the filtering
+            int from = Math.min(limit.getOffset(), size());
+            int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), size()) : size();
+            if (from > 0 || to < size()) {
+                return new PlateBuffer(subList(from, to));
             }
         }
         return this;
@@ -197,10 +210,11 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
         if (query == null) return this;
         if (query.getLimit() != null) {
             Limit limit = query.getLimit();
-            if (limit.getOffset() + limit.getLimit() < size()) {
-                return new PlateBuffer(subList(limit.getOffset(), limit.getOffset() + limit.getLimit()));
-            } else if (limit.getOffset() > 0) {
-                return new PlateBuffer(subList(limit.getOffset(), size()));
+            //a limit of 0 means "no limit" (only an offset), the same as in the filtering
+            int from = Math.min(limit.getOffset(), size());
+            int to = limit.getLimit() > 0 ? Math.min(from + limit.getLimit(), size()) : size();
+            if (from > 0 || to < size()) {
+                return new PlateBuffer(subList(from, to));
             }
         }
         return this;
@@ -354,7 +368,8 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
 
     @Override
     public PlateBuffer copy() {
-        return new PlateBuffer(this);
+        //wrapping this buffer itself made the "copy" a view of it: a change to either showed in both
+        return new PlateBuffer(new ArrayList<>(this));
     }
 
     @Override

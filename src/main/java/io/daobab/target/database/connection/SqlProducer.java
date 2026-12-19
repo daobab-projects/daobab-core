@@ -20,6 +20,7 @@ import io.daobab.statement.inner.InnerQueryFields;
 import io.daobab.statement.join.JoinTracker;
 import io.daobab.statement.join.JoinWrapper;
 import io.daobab.statement.where.base.Where;
+import io.daobab.statement.where.base.WhereBase;
 import io.daobab.target.database.DataBaseTargetLogic;
 import io.daobab.target.database.QueryTarget;
 import io.daobab.target.database.converter.standard.StandardTypeConverterInteger;
@@ -33,6 +34,8 @@ import io.daobab.target.database.query.frozen.DaoParam;
 import io.daobab.target.database.query.frozen.FrozenQueryProvider;
 import io.daobab.target.database.query.frozen.ParameterInjectionPoint;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.*;
@@ -43,8 +46,9 @@ import java.util.stream.Collectors;
  */
 public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLogic {
 
-    String LINE_SEPARATOR = System.getProperty("line.separator");
+    String LINE_SEPARATOR = System.lineSeparator();
     String LIMIT = " limit  ";
+    String QUESTION_MARK = "?";
     String SPACE = " ";
     String APOSTROPHE = "'";
     String NULL = "null";
@@ -62,22 +66,51 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         return false;
     }
 
+    default void logQuery(String query, boolean queryLogEnabled) {
+        if (getShowSql() || queryLogEnabled) {
+            getLog().info(query);
+        } else {
+            getLog().debug(query);
+        }
+    }
+
+    /**
+     * Registers the next PreparedStatement parameter into the special parameters container.
+     */
+    default void addSpecialParameter(QuerySpecialParameters parameters, Object value) {
+        parameters.getSpecialParameters().put(parameters.getCounter(), value);
+        parameters.setCounter(parameters.getCounter() + 1);
+    }
+
+
+    default <E extends Entity> String toDeleteSqlQuery(DataBaseQueryDelete<E> base) {
+        return toBoundDeleteSqlQuery(base).sql();
+    }
 
     @SuppressWarnings("java:S3776")
-    default <E extends Entity> String toDeleteSqlQuery(DataBaseQueryDelete<E> base) {
+    default <E extends Entity> BoundSql toBoundDeleteSqlQuery(DataBaseQueryDelete<E> base) {
 
-        IdentifierStorage storage = base.getIdentifierStorage();
-        QueryTarget dataBaseTarget = base.getTarget();
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
         StringBuilder sb = new StringBuilder();
+        boolean mySql = DictDatabaseType.MYSQL.equals(this.getDataBaseProductName());
 
         if (base._calcJoins) {
             List<String> from = new ArrayList<>();
             from.add(base.getEntityName());
-            base.setJoins(JoinTracker.calculateJoins(base.getTarget(), base.getTarget().getTables(), from, (base.getWhereWrapper() == null ? new HashSet<>() : base.getWhereWrapper().getAllDaoInWhereClause(dataBaseTarget)), base.getJoins()));
+            base.setJoins(JoinTracker.calculateJoins(this, getTables(), from, (base.getWhereWrapper() == null ? new HashSet<>() : base.getWhereWrapper().getAllDaoInWhereClause(this)), base.getJoins()));
+        }
+
+        //MySQL refuses an alias in a single table delete (before 8.0.16), so such a delete names no alias anywhere:
+        //neither in the where clause nor in the order or a function. Several tables take the "delete alias from" form.
+        boolean singleTable = base.getJoins().isEmpty() && (base.getWhereWrapper() == null
+                || base.getWhereWrapper().getAllDaoInWhereClause(this).stream().allMatch(base.getEntityName()::equals));
+        boolean useAliases = !(mySql && singleTable);
+        if (!useAliases) {
+            storage.renderColumnsWithoutAlias();
         }
 
         sb.append("delete ");
-        if (useDeleteSyntaxWithTableIdentifier()) {
+        if (useDeleteSyntaxWithTableIdentifier() || (mySql && !singleTable)) {
             sb.append(storage.getIdentifierFor(base.getEntityName()));
             sb.append(SPACE);
         } else {
@@ -92,35 +125,33 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 thereWasAValue = true;
                 sb.append(d);
                 sb.append(SPACE);
-                sb.append(storage.getIdentifierFor(d));
+                if (useAliases) {
+                    sb.append(storage.getIdentifierFor(d));
+                }
             }
 
         }
         sb.append(SPACE);
 
         for (JoinWrapper<?> joinWrapper : base.getJoins()) {
-            sb.append(joinToExpression(base.getTarget(), joinWrapper, storage));
+            sb.append(joinToExpression(joinWrapper, storage));
         }
 
         if (base.getWhereWrapper() != null) {
             sb.append(LINE_SEPARATOR)
                     .append(" where ")
-                    .append(whereToExpression(base.getTarget(), base.getWhereWrapper(), storage));
+                    .append(whereToExpression(base.getWhereWrapper(), storage, useAliases));
         }
 
         if (base.getOrderBy() != null) {
             sb.append(LINE_SEPARATOR)
                     .append(" order by ")
-                    .append(orderToExpression(dataBaseTarget, base.getOrderBy(), storage));
+                    .append(orderToExpression(base.getOrderBy(), storage));
         }
 
         String query = sb.toString();
-        if (dataBaseTarget.getShowSql() || base.isLogQueryEnabled()) {
-            dataBaseTarget.getLog().info(query);
-        } else {
-            dataBaseTarget.getLog().debug(query);
-        }
-        return sb.toString();
+        logQuery(query, base.isLogQueryEnabled());
+        return new BoundSql(query, storage.getBoundParameters());
     }
 
     @SuppressWarnings("java:S3776")
@@ -133,46 +164,44 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 .append(base.getEntityName());
 
         boolean select = base.getSelectQuery() != null;
+        SetFields setFields = base.getSetFields();
 
-        if (base.getSetFields() != null) {
+        if (setFields != null) {
 
             StringBuilder values = new StringBuilder();
 
             sb.append(LINE_SEPARATOR).append(OPEN_BRACKET);
-            for (int i = 1; i < base.getSetFields().getCounter(); i++) {
-                Column<?, ?, ?> column = base.getSetFields().getFieldForPointer(i);
+            for (int i = 1; i < setFields.getCounter(); i++) {
+                Column<?, ?, ?> column = setFields.getFieldForPointer(i);
                 String columnName = column.getColumnName();
 
-                DatabaseTypeConverter typeConverter = base.getTarget().getConverterManager().getConverter(column).orElse(null);
+                DatabaseTypeConverter typeConverter = getConverterManager().getConverter(column).orElse(null);
                 Object value;
 
                 if (base.isPkResolved() && columnName != null && columnName.equals(base.getPkColumnName()) && base.getDictIdGenerator().equals(IdGeneratorType.SEQUENCE)) {
                     value = base.getPkNo();
                 } else {
-                    value = base.getSetFields().getValueForPointer(i);
+                    value = setFields.getValueForPointer(i);
                 }
 
                 if (select) {
                     sb.append(columnName);
-                    if (i < base.getSetFields().getCounter() - 1) {
+                    if (i < setFields.getCounter() - 1) {
                         sb.append(COMMA).append(SPACE);
                     }
-                } else if (column != null) {
+                } else {
                     if (columnName != null) {
                         sb.append(columnName);
 
                         if (value == null) {
                             values.append(NULL);
                         } else {
-                            values.append(typeConverter.convertWritingTarget(value));
-                            if (typeConverter.needParameterConversion()) {
-                                rv.getSpecialParameters().put(rv.getCounter(), value);
-                                rv.setCounter(rv.getCounter() + 1);
-                            }
+                            values.append(QUESTION_MARK);
+                            addSpecialParameter(rv, typeConverter == null ? value : typeConverter.convertWritingParameter(value));
                         }
                     }
 
-                    if (i < base.getSetFields().getCounter() - 1) {
+                    if (i < setFields.getCounter() - 1) {
                         sb.append(COMMA);
                         values.append(COMMA);
                     }
@@ -190,23 +219,30 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         }
 
         if (select) {
-            sb.append(toSqlQuery((DataBaseQueryBase<?, ?>) base.getSelectQuery()));
+            BoundSql selectQuery = toBoundSqlQuery((DataBaseQueryBase<?, ?>) base.getSelectQuery());
+            sb.append(selectQuery.sql());
+
+            //parameters collected during the inner select generation become PreparedStatement parameters
+            for (Object boundParameter : selectQuery.parameters()) {
+                addSpecialParameter(rv, boundParameter);
+            }
         }
 
 
-        if (base.getOnDuplicateKeyUpdate() != null) {
+        SetFields onDuplicateKeyUpdate = base.getOnDuplicateKeyUpdate();
+        if (onDuplicateKeyUpdate != null) {
 
             sb.append(LINE_SEPARATOR).append("on duplicate key update ");
-            for (int i = 1; i < base.getOnDuplicateKeyUpdate().getCounter(); i++) {
-                Object field = base.getOnDuplicateKeyUpdate().getFieldForPointer(i);
+            for (int i = 1; i < onDuplicateKeyUpdate.getCounter(); i++) {
+                Object field = onDuplicateKeyUpdate.getFieldForPointer(i);
 
-                Object value = base.getOnDuplicateKeyUpdate().getValueForPointer(i);
+                Object value = onDuplicateKeyUpdate.getValueForPointer(i);
 
                 if (field instanceof Column) {
 
                     Column<?, ?, ?> column = (Column) field;
                     String columnName = column.getColumnName();
-                    DatabaseTypeConverter typeConverter = base.getTarget().getConverterManager().getConverter(column).orElse(null);
+                    DatabaseTypeConverter typeConverter = getConverterManager().getConverter(column).orElse(null);
 
                     if (columnName != null) {
                         sb.append(columnName);
@@ -214,19 +250,15 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
                         if (value == null) {
                             sb.append(NULL);
-                        } else if (value instanceof ColumnFunction) {
-                            ColumnFunction db = (ColumnFunction) value;
-                            sb.append(columnFunctionToExpression(base.getTarget(), db, new IdentifierStorage(), false));
+                        } else if (value instanceof ColumnFunction db) {
+                            sb.append(columnFunctionToExpression(db, new IdentifierStorage(), false));
                         } else {
-                            sb.append(typeConverter.convertWritingTarget(value));
-                            if (typeConverter.needParameterConversion()) {
-                                rv.getSpecialParameters().put(rv.getCounter(), value);
-                                rv.setCounter(rv.getCounter() + 1);
-                            }
+                            sb.append(QUESTION_MARK);
+                            addSpecialParameter(rv, typeConverter == null ? value : typeConverter.convertWritingParameter(value));
                         }
                     }
 
-                    if (i < base.getOnDuplicateKeyUpdate().getCounter() - 1) {
+                    if (i < onDuplicateKeyUpdate.getCounter() - 1) {
                         sb.append(COMMA);
                     }
                 }
@@ -237,24 +269,28 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         return rv;
     }
 
-    //no need TypeConverter here
+    /**
+     * Renders a procedure argument as a SQL literal.
+     *
+     * @deprecated no longer used: {@link #toBoundCallProcedureSqlQuery} binds the arguments as parameters, and a
+     * string literal rendered here is not safe on MySQL (only apostrophes are escaped)
+     */
+    @Deprecated(since = "1.8.3")
     default StringBuilder toProcedureSQL(Object val, StringBuilder values, QueryTarget target) {
         if (val == null) {
             values.append(NULL);
-        } else if (val instanceof Timestamp) {
-            values.append(target.getDatabaseDateConverter().toDatabaseTimestamp((Timestamp) val));
-        } else if (val instanceof Date) {
-            values.append(target.getDatabaseDateConverter().toDatabaseDate((Date) val));
+        } else if (val instanceof Timestamp valts) {
+            values.append(target.getDatabaseDateConverter().toDatabaseTimestamp(valts));
+        } else if (val instanceof Time valTime) {
+            //Time extends java.util.Date, so it has to be checked before the Date case
+            values.append(target.getDatabaseDateConverter().toDatabaseTimestamp(valTime));
+        } else if (val instanceof Date valDate) {
+            values.append(target.getDatabaseDateConverter().toDatabaseDate(valDate));
         } else if (val instanceof byte[]) {
             values.append("?");
-//            rv.getSpecialParameters().put(rv.getCounter(), val);
-//            rv.setCounter(rv.getCounter() + 1);
         } else if (val instanceof String) {
-            values.append(APOSTROPHE)
-                    .append(StandardTypeConverterString.valueStringToSQL(val))
-                    .append(APOSTROPHE);
-        } else if (val instanceof Time) {
-            values.append(target.getDatabaseDateConverter().toDatabaseTimestamp((Time) val));
+            //valueStringToSQL already returns a quoted literal
+            values.append(StandardTypeConverterString.valueStringToSQL(val));
         } else {
             values.append(val);
         }
@@ -262,31 +298,47 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     }
 
     default <E extends Entity> String toSqlQuery(DataBaseQueryBase<E, ?> base) {
-        return toSqlQuery(base, base.getIdentifierStorage());
+        return toSqlQuery(base, base.getIdentifierStorage().copyForGeneration());
+    }
+
+    /**
+     * {@inheritDoc} Generated on a copy of the query's storage, so the query object itself is left untouched.
+     *
+     * @throws DaobabException when the query has {@link DaoParam}s, which only a frozen query can be given values for
+     */
+    default <E extends Entity> BoundSql toBoundSqlQuery(DataBaseQueryBase<E, ?> base) {
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
+        String sql = toSqlQuery(base, storage);
+        if (storage.getBoundParameters().stream().anyMatch(ParameterInjectionPoint.class::isInstance)) {
+            throw new DaobabException("The query has parameters (DaoParam): freeze it and run it withParameters(...)");
+        }
+        return new BoundSql(sql, storage.getBoundParameters());
     }
 
     @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
     default <E extends Entity> String toSqlQuery(DataBaseQueryBase<E, ?> base, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
 
-        QueryTarget target = base.getTarget();
+        String databaseEngine = getDataBaseProductName();
+        boolean oracle = DictDatabaseType.ORACLE.equals(databaseEngine);
+        boolean oracleLimit = oracle && base.getLimit() != null;
 
         if (base.getWhereWrapper() != null) {
             storage.registerIdentifiers(base.getEntityName());
-            storage.registerIdentifiers(base.getWhereWrapper().getAllDaoInWhereClause(target));
+            storage.registerIdentifiers(base.getWhereWrapper().getAllDaoInWhereClause(this));
         }
 
         if (base.isJoin()) {
             List<String> from = new ArrayList<>();
             from.add(base.getEntityName());
-            base.setJoins(JoinTracker.calculateJoins(base.getTarget(), getTables(), from, (base.getWhereWrapper() == null ? new HashSet<>() : base.getWhereWrapper().getAllDaoInWhereClause(target)), base.getJoins()));
+            base.setJoins(JoinTracker.calculateJoins(this, getTables(), from, (base.getWhereWrapper() == null ? new HashSet<>() : base.getWhereWrapper().getAllDaoInWhereClause(this)), base.getJoins()));
         }
 
 
         sb.append(LINE_SEPARATOR);
         sb.append("select ");
 
-        if (base.getLimit() != null && base.getLimit().getOffset() == 0 && getDataBaseProductName().startsWith(DictDatabaseType.MicrosoftSQL)) {
+        if (base.getLimit() != null && base.getLimit().getOffset() == 0 && databaseEngine.startsWith(DictDatabaseType.MicrosoftSQL)) {
             sb.append("top(").append(base.getLimit().getLimit()).append(") ");
         }
 
@@ -298,12 +350,11 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 Column<E, ?, ?> column = it.next().getColumn();
                 boolean fakeColumn = column.getColumnName() == null;
 
-                if (column instanceof ColumnFunction) {
-                    ColumnFunction db = (ColumnFunction) column;
-                    sb.append(columnFunctionToExpression(base.getTarget(), db, storage, false));
+                if (column instanceof ColumnFunction db) {
+                    sb.append(columnFunctionToExpression(db, storage, false));
                 } else {
                     if (!fakeColumn) {
-                        sb.append(storage.getIdentifierForColumn(base.getTarget(), column));
+                        sb.append(storage.getIdentifierForColumn(this, column));
                     }
                 }
 
@@ -313,7 +364,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
 
         for (JoinWrapper<?> joinWrapper : base.getJoins()) {
-            storage.getIdentifierForColumn(base.getTarget(), joinWrapper.getByColumn());
+            storage.getIdentifierForColumn(this, joinWrapper.getByColumn());
             storage.registerIdentifierForJoinClause(getEntityName(joinWrapper.getTable().entityClass()));
         }
 
@@ -333,12 +384,12 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
         for (JoinWrapper<?> joinWrapper : base.getJoins()) {
             sb.append(LINE_SEPARATOR)
-                    .append(joinToExpression(base.getTarget(), joinWrapper, storage));
+                    .append(joinToExpression(joinWrapper, storage));
         }
 
-        boolean limitAndWhereProvided = base.getWhereWrapper() != null && (base.getLimit() != null && DictDatabaseType.ORACLE.equals(getDataBaseProductName()));
+        boolean limitAndWhereProvided = base.getWhereWrapper() != null && oracleLimit;
 
-        if ((base.getWhereWrapper() != null && !base.getWhereWrapper().isEmpty()) || (base.getLimit() != null && DictDatabaseType.ORACLE.equals(getDataBaseProductName()))) {
+        if ((base.getWhereWrapper() != null && !base.getWhereWrapper().isEmpty()) || oracleLimit) {
             sb.append(LINE_SEPARATOR);
             sb.append(" where ");
 
@@ -346,23 +397,19 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             if (limitAndWhereProvided) sb.append(OPEN_BRACKET);
 
             if (base.getWhereWrapper() != null) {
-                sb.append(whereToExpression(base.getTarget(), base.getWhereWrapper(), storage));
+                sb.append(whereToExpression(base.getWhereWrapper(), storage));
             }
 
             if (limitAndWhereProvided) sb.append(CLOSED_BRACKET);
 
-            if (base.getLimit() != null) {
-
-                if (DictDatabaseType.ORACLE.equals(getDataBaseProductName())) {
-                    //oracle version
-                    if (base.getWhereWrapper() != null) sb.append(" and ");
-                    sb.append(limitToExpression(base.getLimit(), storage));
-                }
+            if (oracleLimit) {
+                if (base.getWhereWrapper() != null) sb.append(" and ");
+                sb.append(limitToExpression(base.getLimit(), storage));
             }
         }
 
         if (base.getSetOperatorList() != null && !base.getSetOperatorList().isEmpty()) {
-            sb.append(setOperatorsToExpression(base.getSetOperatorList()));
+            sb.append(setOperatorsToExpression(base.getSetOperatorList(), storage));
         }
 
         if (!base.getGroupBy().isEmpty() || base.getGroupByAlias() != null) {
@@ -372,7 +419,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 sb.append(base.getGroupByAlias()).append(SPACE);
             } else {
                 for (Iterator<Column<?, ?, ?>> it = base.getGroupBy().iterator(); it.hasNext(); ) {
-                    sb.append(storage.getIdentifierForColumn(base.getTarget(), it.next()));
+                    sb.append(storage.getIdentifierForColumn(this, it.next()));
                     if (it.hasNext()) sb.append(COMMA_SPACE);
                 }
             }
@@ -381,64 +428,56 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         if (base.getHavingWrapper() != null) {
             sb.append(LINE_SEPARATOR)
                     .append(" having ")
-                    .append(whereToExpression(base.getTarget(), base.getHavingWrapper(), storage));
+                    .append(whereToExpression(base.getHavingWrapper(), storage));
         }
 
         if (base.getOrderBy() != null) {
             sb.append(LINE_SEPARATOR)
                     .append(" order by ")
-                    .append(orderToExpression(base.getTarget(), base.getOrderBy(), storage));
+                    .append(orderToExpression(base.getOrderBy(), storage));
         }
 
-        if (base.getLimit() != null && !DictDatabaseType.ORACLE.equals(getDataBaseProductName())) {
+        if (base.getLimit() != null && !oracle) {
             sb.append(LINE_SEPARATOR)
                     .append(limitToExpression(base.getLimit(), storage));
         }
 
         String query = sb.toString();
-        if (base.getTarget().getShowSql() || base.isLogQueryEnabled()) {
-            base.getTarget().getLog().info(query);
-        } else {
-            base.getTarget().getLog().debug(query);
-        }
-        return sb.toString();
+        logQuery(query, base.isLogQueryEnabled());
+        return query;
     }
 
-    default StringBuilder setOperatorsToExpression(List<SetOperator> setOperators) {
+    default StringBuilder setOperatorsToExpression(List<SetOperator> setOperators, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
         if (setOperators == null) return sb;
         setOperators.forEach(setOperator -> {
             sb.append(LINE_SEPARATOR);
             switch (setOperator.getType()) {
-                case SetOperator.UNION: {
+                case SetOperator.UNION:
                     sb.append(" union ");
                     break;
-                }
-                case SetOperator.UNION_ALL: {
+                case SetOperator.UNION_ALL:
                     sb.append(" union all ");
                     break;
-                }
-                case SetOperator.EXCEPT: {
+                case SetOperator.EXCEPT:
                     sb.append(" except ");
                     break;
-                }
-                case SetOperator.EXCEPT_ALL: {
+                case SetOperator.EXCEPT_ALL:
                     sb.append(" except all ");
                     break;
-                }
-                case SetOperator.INTERSECT: {
+                case SetOperator.INTERSECT:
                     sb.append(" intersect ");
                     break;
-                }
-                case SetOperator.MINUS: {
+                case SetOperator.MINUS:
                     sb.append(" minus ");
                     break;
-                }
                 default:
                     break;
             }
+            IdentifierStorage subQueryStorage = new IdentifierStorage();
+            storage.shareParametersWith(subQueryStorage);
             sb.append(OPEN_BRACKET)
-                    .append(toSqlQuery((DataBaseQueryBase<?, ?>) setOperator.getQuery(), new IdentifierStorage()))
+                    .append(toSqlQuery((DataBaseQueryBase<?, ?>) setOperator.getQuery(), subQueryStorage))
                     .append(CLOSED_BRACKET);
         });
 
@@ -450,7 +489,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
 
         StringBuilder sb = new StringBuilder();
 
-        IdentifierStorage storage = base.getIdentifierStorage();
+        IdentifierStorage storage = base.getIdentifierStorage().copyForGeneration();
 
         sb.append("update ")
                 .append(base.getEntityName())
@@ -459,27 +498,27 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 .append(" set ");
 
         if (base.getSetFields() != null) {
-            rv = toQuerySpecialParametersExpression(base.getTarget(), base.getSetFields(), storage);
+            rv = toQuerySpecialParametersExpression(base.getSetFields(), storage);
             sb.append(rv.getQuery());
         }
 
         if (base.getWhereWrapper() != null) {
             sb.append(" where ");
-            sb.append(whereToExpression(base.getTarget(), base.getWhereWrapper(), storage));
+            sb.append(whereToExpression(base.getWhereWrapper(), storage));
         }
 
-        String query = sb.toString();
-        if (base.getTarget().getShowSql() || base.isLogQueryEnabled()) {
-            base.getTarget().getLog().info(query);
-        } else {
-            base.getTarget().getLog().debug(query);
+        //values collected during the set and where clauses generation become PreparedStatement parameters
+        for (Object boundParameter : storage.getBoundParameters()) {
+            addSpecialParameter(rv, boundParameter);
         }
+
+        logQuery(sb.toString(), base.isLogQueryEnabled());
 
         rv.setQuery(sb);
         return rv;
     }
 
-    default QuerySpecialParameters toQuerySpecialParametersExpression(QueryTarget target, SetFields setFields, IdentifierStorage storage) {
+    default QuerySpecialParameters toQuerySpecialParametersExpression(SetFields setFields, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
 
         QuerySpecialParameters rv = new QuerySpecialParameters();
@@ -488,9 +527,9 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             Column<?, ?, ?> field = setFields.getFieldForPointer(i);
             Object value = setFields.getValueForPointer(i);
 
-            DatabaseTypeConverter typeConverter = target.getConverterManager().getConverter(field).orElse(null);
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(field).orElse(null);
 
-            sb.append(storage.getIdentifierFor(target.getEntityName(field.entityClass())))
+            sb.append(storage.getIdentifierFor(getEntityName(field.entityClass())))
                     .append(DOT)
                     .append(field.getColumnName())
                     .append(" = ");
@@ -498,11 +537,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             if (value == null) {
                 sb.append(NULL).append(" ");
             } else {
-                sb.append(typeConverter.convertWritingTarget(value));
-                if (typeConverter.needParameterConversion()) {
-                    rv.getSpecialParameters().put(rv.getCounter(), value);
-                    rv.setCounter(rv.getCounter() + 1);
-                }
+                appendValueExpression(sb, value, typeConverter, storage);
             }
 
             if (i < setFields.getCounter() - 1) {
@@ -519,57 +554,40 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         StringBuilder sb = new StringBuilder();
 
         if (DictDatabaseType.ORACLE.equals(databaseEngine)) {
-            sb.append(" ROWNUM <= '");
-
-            if (limit.isDaoParamInUse()) {
-                DaoParam daoParam = limit.getLimitDaoParam();
-                toSql(daoParam, new StandardTypeConverterInteger(), sb, storage);
-            } else {
-                sb.append(limit.getLimit());
-            }
-
-            sb.append("' ");
+            //a number, not a quoted literal: a limit given as a DaoParam becomes a placeholder, and '?' is no placeholder
+            sb.append(" ROWNUM <= ");
+            appendLimitValue(limit, sb, storage);
+            sb.append(SPACE);
             sb.append(limit.getOffset() > 0 ? "and ROWNUM >" + limit.getOffset() : "");
         } else if (DictDatabaseType.MYSQL.equals(databaseEngine)) {
-            if (limit.isDaoParamInUse()) {
-                DaoParam daoParam = limit.getLimitDaoParam();
-                toSql(daoParam, new StandardTypeConverterInteger(), sb, storage);
-            } else {
-                sb.append(LIMIT).append(limit.getOffset() > 0 ? limit.getOffset() + COMMA : "").append(limit.getLimit());
-            }
-        } else if (DictDatabaseType.PostgreSQL.equals(databaseEngine)) {
+            //the limit keyword used to be left out for a limit given as a DaoParam
+            sb.append(LIMIT).append(limit.getOffset() > 0 ? limit.getOffset() + COMMA : "");
+            appendLimitValue(limit, sb, storage);
+        } else if (DictDatabaseType.PostgreSQL.equals(databaseEngine) || DictDatabaseType.H2.equals(databaseEngine)) {
             sb.append(LIMIT);
-            if (limit.isDaoParamInUse()) {
-                DaoParam daoParam = limit.getLimitDaoParam();
-                toSql(daoParam, new StandardTypeConverterInteger(), sb, storage);
-            } else {
-                sb.append(limit.getLimit());
-            }
-            sb.append(SPACE).append(limit.getOffset() > 0 ? "offset " + limit.getOffset() : "");
-        } else if (DictDatabaseType.H2.equals(databaseEngine)) {
-            sb.append(LIMIT);
-            if (limit.isDaoParamInUse()) {
-                DaoParam daoParam = limit.getLimitDaoParam();
-                toSql(daoParam, new StandardTypeConverterInteger(), sb, storage);
-            } else {
-                sb.append(limit.getLimit());
-            }
+            appendLimitValue(limit, sb, storage);
             sb.append(SPACE).append(limit.getOffset() > 0 ? "offset " + limit.getOffset() : "");
         } else if (limit.getOffset() > 0 && databaseEngine.startsWith(DictDatabaseType.MicrosoftSQL)) {
             sb.append("offset ").append(limit.getOffset()).append(" rows ").append("fetch next ");
-            if (limit.isDaoParamInUse()) {
-                DaoParam daoParam = limit.getLimitDaoParam();
-                toSql(daoParam, new StandardTypeConverterInteger(), sb, storage);
-            } else {
-                sb.append(limit.getLimit());
-            }
+            appendLimitValue(limit, sb, storage);
             sb.append(" rows only ");
         }
 
         return sb;
     }
 
-    default StringBuilder joinToExpression(QueryTarget target, JoinWrapper<?> joinWrapper, IdentifierStorage storage) {
+    /**
+     * Appends the limit value: either a frozen query parameter marker or the plain number.
+     */
+    default void appendLimitValue(Limit limit, StringBuilder sb, IdentifierStorage storage) {
+        if (limit.isDaoParamInUse()) {
+            toSql(limit.getLimitDaoParam(), new StandardTypeConverterInteger(), sb, storage);
+        } else {
+            sb.append(limit.getLimit());
+        }
+    }
+
+    default StringBuilder joinToExpression(JoinWrapper<?> joinWrapper, IdentifierStorage storage) {
         return new StringBuilder()
                 .append(joinWrapper.getType().toString())
                 .append(SPACE)
@@ -577,10 +595,10 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                 .append(SPACE)
                 .append(storage.getIdentifierFor(getEntityName(joinWrapper.getTable().entityClass())))
                 .append(" on ")
-                .append(whereToExpression(target, joinWrapper.getWhere(), storage));
+                .append(whereToExpression(joinWrapper.getWhere(), storage));
     }
 
-    default StringBuilder orderToExpression(QueryTarget dataBaseTarget, Order order, IdentifierStorage storage) {
+    default StringBuilder orderToExpression(Order order, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
 
         for (int i = 1; i < order.getCounter(); i++) {
@@ -592,9 +610,7 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
                         .append(order.getOrderKindForPointer(i));
             } else {
                 Column<?, ?, ?> field = (Column<?, ?, ?>) orderedField;
-                sb.append(storage.getIdentifierFor(dataBaseTarget.getEntityName(field.entityClass())));
-                sb.append(DOT);
-                sb.append(field.getColumnName());
+                sb.append(storage.getIdentifierForColumn(this, field));
                 sb.append(SPACE);
                 sb.append(order.getOrderKindForPointer(i));
             }
@@ -606,178 +622,249 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         return sb;
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
-    default StringBuilder whereToExpression(QueryTarget target, Where where, IdentifierStorage storage) {
+    @SuppressWarnings({"rawtypes", "java:S3776"})
+    default StringBuilder whereToExpression(Where where, IdentifierStorage storage) {
+        return whereToExpression(where, storage, true);
+    }
+
+    /**
+     * The WHERE (or HAVING, or ON) expression of the clause: its expressions joined by its relation. A NOT clause is
+     * {@code NOT a AND NOT b} - each expression negated - as the buffers evaluate it; its expressions used to be joined
+     * by the bare {@code NOT} ({@code a = ? not b = ?}, which no database accepts), and a single one was not negated
+     * at all.
+     */
+    @SuppressWarnings("rawtypes")
+    default StringBuilder whereToExpression(Where where, IdentifierStorage storage, boolean useAliases) {
         StringBuilder sb = new StringBuilder();
         String relationToNext = where.getRelationBetweenExpressions();
+        boolean negated = WhereBase.NOT.equals(relationToNext);
+        String joiner = negated ? WhereBase.AND : relationToNext;
 
         for (int i = 1; i < where.getCounter(); i++) {
-            Object value = where.getValueForPointer(i);
-
-            Operator relation = null;
-            if (!(value instanceof Where)) {
-                relation = where.getRelationForPointer(i);
+            if (i > 1 && joiner != null) {
+                sb.append(joiner);
             }
-
-            @SuppressWarnings("unchecked")
-            Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) where.getKeyForPointer(i);
-
-            if (keyFromWrapper != null && value != null) {
-
-                boolean isDBQuery;
-                if (value instanceof InnerQueryFields) {
-                    InnerQueryFields inner = (InnerQueryFields) value;
-                    isDBQuery = inner.isDatabaseQuery();
-                } else {
-                    isDBQuery = (value instanceof QueryExpressionProvider);
-                }
-
-                if (isDBQuery) {
-                    appendKey(target, sb, storage, keyFromWrapper, relation);
-                    QueryExpressionProvider<?> queryExpressionProvider = (QueryExpressionProvider<?>) value;
-                    sb.append(OPEN_BRACKET).append(toSqlQuery((DataBaseQueryBase<? extends Entity, ?>) queryExpressionProvider.getInnerQuery())).append(CLOSED_BRACKET);
-                    continue;
-                }
-                if (value instanceof FieldsProvider) {
-                    FieldsProvider fieldsProvider = (FieldsProvider) value;
-                    value = fieldsProvider.findMany();
-                } else if (value instanceof EntitiesProvider) {
-                    EntitiesProvider<?> wr = (EntitiesProvider<?>) value;
-                    value = wr.findMany().stream().map(e -> keyFromWrapper.getValueOf((RelatedTo) e)).collect(Collectors.toList());
-                }
-            }
-
-            if (value == null && (Operator.IS_NULL.equals(relation) || Operator.NOT_NULL.equals(relation))) {
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-            } else if (value instanceof DaoParam) {
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-                DaoParam daoParam = (DaoParam) value;
-                DatabaseTypeConverter typeConverter = target.getConverterManager().getConverter(keyFromWrapper).orElse(null);
-                toSql(daoParam, typeConverter, sb, storage);
-
-            } else if (value instanceof ColumnFunction<?, ?, ?, ?>) {
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-                sb.append(columnFunctionToExpression(target, (ColumnFunction<?, ?, ?, ?>) value, storage, false));
-            } else if (value instanceof Column<?, ?, ?>) {
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-                sb.append(storage.getIdentifierForColumn(target, (Column<?, ?, ?>) value));
-            } else if (value instanceof Where) {
-                Where wr = (Where) value;
-                sb.append(SPACE_OPEN_BRACKET).append(whereToExpression(target, wr, storage)).append(CLOSED_BRACKET);
-            } else if (value instanceof InnerQueryFields) {
-                InnerQueryFields wr = (InnerQueryFields) value;
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-                sb.append(toInnerQueryExpression(storage, this, wr));
-            } else if (value instanceof Collection || (relation != null && relation.isRelationCollectionBased())) {
-
-                DatabaseTypeConverter typeConverter = target.getConverterManager().getConverter(keyFromWrapper).orElse(null);
-
-                if (value instanceof Collection) {
-                    Collection<?> valueCollection = (Collection<?>) value;
-                    appendKey(target, sb, storage, keyFromWrapper, relation);
-                    sb.append(convertCollection(valueCollection, typeConverter));
-                } else {
-                    //w kolekcji moze sie znajdowac tylko jeden element wowczas typ obiektu nie bedzie collection
-                    appendKey(target, sb, storage, keyFromWrapper, relation);
-                    sb.append("(").append(typeConverter.convertWritingTarget(value)).append(")");
-                }
+            if (negated) {
+                StringBuilder expression = new StringBuilder();
+                appendWhereExpression(expression, where, i, storage, useAliases);
+                sb.append(" not (").append(expression.toString().trim()).append(CLOSED_BRACKET);
             } else {
-                Column<Entity, Object, RelatedTo> keyFromWrapper2;
-
-                if (keyFromWrapper instanceof ColumnHaving && ((ColumnHaving) keyFromWrapper).isIdentifiedAs()) {
-                    ColumnHaving columnHaving = (ColumnHaving) keyFromWrapper;
-                    Column<Entity, Object, RelatedTo> relevantColumnTakenFromStorage = storage.getColumnByIdentifier(columnHaving.getColumnName());
-                    keyFromWrapper2 = relevantColumnTakenFromStorage == null ? keyFromWrapper : relevantColumnTakenFromStorage;
-                } else {
-                    keyFromWrapper2 = keyFromWrapper;
-                }
-                DatabaseTypeConverter typeConverter = target.getConverterManager().getConverter(keyFromWrapper2).orElse(null);
-                sb.append(SPACE);
-                appendKey(target, sb, storage, keyFromWrapper, relation);
-                sb.append(typeConverter.convertWritingTarget(value));
-            }
-
-            if (relationToNext != null && i < where.getCounter() - 1) {
-                sb.append(relationToNext);
+                appendWhereExpression(sb, where, i, storage, useAliases);
             }
         }
         return sb;
     }
 
-    default void toSql(DaoParam daoParam, TypeConverter<?, ?> typeConverter, StringBuilder sb, IdentifierStorage storage) {
-        sb.append("~~~")
-                .append(daoParam.getKey())
-                .append("~~~");
-        storage.registerParameter(daoParam, typeConverter);
+    /**
+     * Appends the clause's {@code i}-th expression - a condition or a nested clause in brackets - without the relation
+     * joining it to the others. (An inner database select used to leave out the relation after it, gluing it to the
+     * next condition.)
+     */
+    @SuppressWarnings({"rawtypes", "unchecked", "java:S3776"})
+    default void appendWhereExpression(StringBuilder sb, Where where, int i, IdentifierStorage storage, boolean useAliases) {
+        Object value = where.getValueForPointer(i);
+
+        Operator relation = null;
+        if (!(value instanceof Where)) {
+            relation = where.getRelationForPointer(i);
+        }
+
+        @SuppressWarnings("unchecked")
+        Column<Entity, Object, RelatedTo> keyFromWrapper = (Column<Entity, Object, RelatedTo>) where.getKeyForPointer(i);
+
+        if (keyFromWrapper != null && value != null) {
+
+            boolean isDBQuery;
+            if (value instanceof InnerQueryFields inner) {
+                isDBQuery = inner.isDatabaseQuery();
+            } else {
+                isDBQuery = (value instanceof QueryExpressionProvider);
+            }
+
+            if (isDBQuery) {
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                QueryExpressionProvider<?> queryExpressionProvider = (QueryExpressionProvider<?>) value;
+                DataBaseQueryBase<? extends Entity, ?> innerQueryBase = queryExpressionProvider.getInnerQuery();
+                //a copy of the inner query's storage, collecting into this query's parameters: the inner query
+                //object stays untouched, so it may be run on its own, even at the same time, with its own values
+                IdentifierStorage innerStorage = innerQueryBase.getIdentifierStorage().copyForGeneration();
+                storage.shareParametersWith(innerStorage);
+                sb.append(OPEN_BRACKET).append(toSqlQuery(innerQueryBase, innerStorage)).append(CLOSED_BRACKET);
+                return;
+            }
+            if (value instanceof FieldsProvider fieldsProvider) {
+                value = fieldsProvider.findMany();
+            } else if (value instanceof EntitiesProvider<?> wr) {
+                value = wr.findMany().stream().map(e -> keyFromWrapper.getValueOf((RelatedTo) e)).collect(Collectors.toList());
+            }
+        }
+
+        if (value == null && (Operator.IS_NULL.equals(relation) || Operator.NOT_NULL.equals(relation))) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+        } else if (value instanceof DaoParam daoParam) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
+            toSql(daoParam, typeConverter, sb, storage);
+
+        } else if (value instanceof ColumnFunction<?, ?, ?, ?>) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(columnFunctionToExpression((ColumnFunction<?, ?, ?, ?>) value, storage, false));
+        } else if (value instanceof Column<?, ?, ?>) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(storage.getIdentifierForColumn(this, (Column<?, ?, ?>) value, useAliases));
+        } else if (value instanceof Where wr) {
+            sb.append(SPACE_OPEN_BRACKET).append(whereToExpression(wr, storage, useAliases)).append(CLOSED_BRACKET);
+        } else if (value instanceof InnerQueryFields wr) {
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            sb.append(toInnerQueryExpression(storage, wr));
+        } else if (value instanceof Collection || (relation != null && relation.isRelationCollectionBased())) {
+
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper).orElse(null);
+
+            if (value instanceof Collection<?> valueCollection) {
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                sb.append(convertCollection(valueCollection, typeConverter, storage));
+            } else {
+                //w kolekcji moze sie znajdowac tylko jeden element wowczas typ obiektu nie bedzie collection
+                appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+                sb.append(OPEN_BRACKET);
+                appendValueExpression(sb, value, typeConverter, storage);
+                sb.append(CLOSED_BRACKET);
+            }
+        } else {
+            Column<Entity, Object, RelatedTo> keyFromWrapper2;
+
+            if (keyFromWrapper instanceof ColumnHaving columnHaving && columnHaving.isIdentifiedAs()) {
+                Column<Entity, Object, RelatedTo> relevantColumnTakenFromStorage = storage.getColumnByIdentifier(columnHaving.getColumnName());
+                keyFromWrapper2 = relevantColumnTakenFromStorage == null ? keyFromWrapper : relevantColumnTakenFromStorage;
+            } else {
+                keyFromWrapper2 = keyFromWrapper;
+            }
+            DatabaseTypeConverter typeConverter = getConverterManager().getConverter(keyFromWrapper2).orElse(null);
+            sb.append(SPACE);
+            appendKey(sb, storage, keyFromWrapper, relation, useAliases);
+            appendValueExpression(sb, value, typeConverter, storage);
+        }
     }
 
+    /**
+     * Renders a single value into the query: a '?' placeholder is appended and the value is collected in the
+     * storage, to be bound later on the PreparedStatement.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    default void appendValueExpression(StringBuilder sb, Object value, DatabaseTypeConverter typeConverter, IdentifierStorage storage) {
+        sb.append(QUESTION_MARK);
+        storage.addBoundParameter(typeConverter == null ? value : typeConverter.convertWritingParameter(value));
+    }
+
+    /**
+     * Renders a {@link DaoParam} as a marker, which a frozen query turns into placeholders once the parameter's
+     * value is given (see {@link #toBoundFrozenSqlQuery}). Its injection point takes the place of the value among
+     * the bound parameters, so values and parameters keep the order of the SQL, sub queries included.
+     */
+    default void toSql(DaoParam daoParam, TypeConverter<?, ?> typeConverter, StringBuilder sb, IdentifierStorage storage) {
+        sb.append(parameterMarker(daoParam));
+        storage.registerParameter(daoParam, typeConverter);
+        storage.addBoundParameter(new ParameterInjectionPoint(daoParam, typeConverter));
+    }
+
+    private static String parameterMarker(DaoParam daoParam) {
+        return "~~~" + daoParam.getKey() + "~~~";
+    }
 
     /**
      * Puts a key into the query
      */
     @SuppressWarnings("rawtypes")
-    default void appendKey(QueryTarget dataBaseTarget, final StringBuilder sb, IdentifierStorage storage, Column<Entity, Object, RelatedTo> keyFromWrapper, Operator relation) {
-        if (keyFromWrapper instanceof ColumnFunction) {
-            ColumnFunction<?, ?, ?, ?> function = (ColumnFunction<?, ?, ?, ?>) keyFromWrapper;
-            sb.append(columnFunctionToExpression(dataBaseTarget, function, storage, true));
+    default void appendKey(final StringBuilder sb, IdentifierStorage storage, Column<Entity, Object, RelatedTo> keyFromWrapper, Operator relation, boolean useAliases) {
+        if (keyFromWrapper instanceof ColumnFunction<?, ?, ?, ?> function) {
+            sb.append(columnFunctionToExpression(function, storage, true));
         } else {
-            sb.append(storage.getIdentifierForColumn(dataBaseTarget, keyFromWrapper));
+            sb.append(storage.getIdentifierForColumn(this, keyFromWrapper, useAliases));
         }
         sb.append(relation);
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    default StringBuilder convertCollection(Collection<?> list, DatabaseTypeConverter databaseTypeConverter) {
+    @SuppressWarnings("rawtypes")
+    default StringBuilder convertCollection(Collection<?> list, DatabaseTypeConverter databaseTypeConverter, IdentifierStorage storage) {
+        return convertCollection(list, databaseTypeConverter, storage.getBoundParameters());
+    }
+
+    /**
+     * The most values of an IN list bound as parameters. A longer list of whole numbers or decimals is written
+     * into the SQL instead: a database caps the parameters of one statement (Microsoft SQL Server at 2100,
+     * PostgreSQL at 32767 or 65535 depending on the driver), and a number literal cannot carry an injection.
+     */
+    default int maxBoundInListSize() {
+        return 100;
+    }
+
+    /**
+     * Renders an IN list, collecting its parameters into {@code parameters}. A {@code null} element is left out,
+     * since {@code x in (null)} never matches anyway.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    default StringBuilder convertCollection(Collection<?> list, TypeConverter typeConverter, List<Object> parameters) {
+        List<Object> values = new ArrayList<>();
+        if (list != null) {
+            for (Object value : list) {
+                if (value != null) {
+                    values.add(typeConverter == null ? value : typeConverter.convertWritingParameter(value));
+                }
+            }
+        }
         StringBuilder sb = new StringBuilder();
-        if (list == null || list.isEmpty()) {
+        if (values.isEmpty()) {
             sb.append("('')");
             return sb;
         }
-        int counter = 0;
+        boolean literals = values.size() > maxBoundInListSize() && values.stream().allMatch(SqlProducer::isNumberLiteral);
         sb.append(OPEN_BRACKET);
-
-        for (Object value : list) {
-            if (value != null) {
-                sb.append(databaseTypeConverter.convertWritingTarget(value));
-            }
-            counter++;
-            if (counter < list.size()) {
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
                 sb.append(COMMA);
+            }
+            Object value = values.get(i);
+            if (literals) {
+                sb.append(value instanceof BigDecimal decimal ? decimal.toPlainString() : value.toString());
+            } else {
+                sb.append(QUESTION_MARK);
+                parameters.add(value);
             }
         }
         sb.append(CLOSED_BRACKET);
-
         return sb;
     }
 
-    default <E extends Entity, F> StringBuilder toInnerQueryExpression(IdentifierStorage storage, QueryTarget target, InnerQueryFields<E, F> innerQuery) {
-        if (innerQuery.getInnerQuery() != null && target.getClass().getName().equals(innerQuery.getInnerQuery().getTarget().getClass().getName())) {
+    private static boolean isNumberLiteral(Object value) {
+        return value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte
+                || value instanceof BigInteger || value instanceof BigDecimal;
+    }
+
+    default <E extends Entity, F> StringBuilder toInnerQueryExpression(IdentifierStorage storage, InnerQueryFields<E, F> innerQuery) {
+        if (innerQuery.getInnerQuery() != null && getClass().getName().equals(innerQuery.getInnerQuery().getTarget().getClass().getName())) {
             StringBuilder sb = new StringBuilder();
             sb.append(OPEN_BRACKET)
                     .append(toSqlQuery(innerQuery.getInnerQuery(), storage))
                     .append(CLOSED_BRACKET);
             return sb;
         } else {
-            return convertCollection(innerQuery.findMany(), target.getConverterManager().getConverter(innerQuery.getInnerQuery().getSelectedColumn().getColumn()).orElse(null));
+            return convertCollection(innerQuery.findMany(), getConverterManager().getConverter(innerQuery.getInnerQuery().getSelectedColumn().getColumn()).orElse(null), storage);
         }
     }
 
     @SuppressWarnings({"rawtypes", "unchecked", "java:S1872", "java:S3740", "java:S3776"})
-    default StringBuilder columnFunctionToExpression(QueryTarget dataBaseTarget, ColumnFunction columnFunction, IdentifierStorage storage, boolean internalFunction) {
+    default StringBuilder columnFunctionToExpression(ColumnFunction columnFunction, IdentifierStorage storage, boolean internalFunction) {
 
         if (columnFunction.getClass().getName().equals(CastColumnRelation.class.getName())) {
             CastColumnRelation function = (CastColumnRelation) columnFunction;
-            return toCastColumnRelationQueryExpression(dataBaseTarget, function, storage, function.getMode(), function.type);
+            return toCastColumnRelationQueryExpression(this, function, storage, function.getMode(), function.type);
         }
 
         if (columnFunction.getClass().getName().equals(ManyArgumentsFunction.class.getName())) {
             ManyArgumentsFunction function = (ManyArgumentsFunction) columnFunction;
-            StringBuilder sb = toManyArgumentsFunctionQueryExpression(dataBaseTarget, function, storage, columnFunction.getMode());
-
-            if (!internalFunction && columnFunction.identifier != null && !columnFunction.identifier.trim().isEmpty()) {
-                sb.append(" as ").append(columnFunction.identifier).append(SPACE);
-                storage.addColumnIdentifiedAsKey(columnFunction.identifier, columnFunction.getFinalColumn());
-            }
+            StringBuilder sb = toManyArgumentsFunctionQueryExpression(this, function, storage, columnFunction.getMode());
+            appendFunctionIdentifier(sb, columnFunction, storage, internalFunction);
             return sb;
         }
         StringBuilder sb = new StringBuilder();
@@ -787,11 +874,10 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             int counter = 1;
 
             for (Column<?, ?, ?> col : columnFunction.columns) {
-                if (col instanceof ColumnFunction) {
-                    ColumnFunction<?, ?, ?, ?> formerColumn = (ColumnFunction<?, ?, ?, ?>) col;
-                    sb.append(columnFunctionToExpression(dataBaseTarget, formerColumn, storage, true));
+                if (col instanceof ColumnFunction<?, ?, ?, ?> formerColumn) {
+                    sb.append(columnFunctionToExpression(formerColumn, storage, true));
                 } else {
-                    sb.append(storage.getIdentifierForColumn(dataBaseTarget, col));
+                    sb.append(storage.getIdentifierForColumn(this, col));
                 }
                 if (counter < columnFunction.columns.length) {
                     sb.append(SPACE).append(columnFunction.mediator).append(SPACE);
@@ -800,153 +886,124 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
             }
 
             sb.append(CLOSED_BRACKET);
-        } else if (columnFunction instanceof DummyColumnRelation) {
-            DummyColumnRelation dummy = (DummyColumnRelation) columnFunction;
+        } else if (columnFunction instanceof DummyColumnRelation dummy) {
+            IdentifierStorage subQueryStorage = new IdentifierStorage();
+            storage.shareParametersWith(subQueryStorage);
             sb.append(OPEN_BRACKET)
-                    .append(toSqlQuery((DataBaseQueryBase<?, ?>) dummy.getQuery(), new IdentifierStorage()))
+                    .append(toSqlQuery((DataBaseQueryBase<?, ?>) dummy.getQuery(), subQueryStorage))
                     .append(CLOSED_BRACKET);
         } else if (columnFunction.column == null) {
             sb.append(columnFunction.getMode())
                     .append(OPEN_BRACKET);
             if (columnFunction.query != null) {
-                sb.append(toSqlQuery((DataBaseQueryBase<?, ?>) columnFunction.query, new IdentifierStorage()));
+                IdentifierStorage subQueryStorage = new IdentifierStorage();
+                storage.shareParametersWith(subQueryStorage);
+                sb.append(toSqlQuery((DataBaseQueryBase<?, ?>) columnFunction.query, subQueryStorage));
             } else {
                 sb.append(columnFunction.isNoParameter() ? "" : "*");
             }
 
             sb.append(CLOSED_BRACKET);
-            storage.getIdentifierFor(dataBaseTarget.getEntityName(columnFunction.entityClass()));
+            storage.getIdentifierFor(this.getEntityName(columnFunction.entityClass()));
         } else {
-            sb.append(toColumnFunctionQueryExpression(dataBaseTarget, columnFunction.column, columnFunction.identifier, storage, columnFunction.getMode(), columnFunction.getFunctionMap()));
+            sb.append(toColumnFunctionQueryExpression(columnFunction.column, columnFunction.identifier, storage, columnFunction.getMode(), columnFunction.getFunctionMap()));
         }
 
+        appendFunctionIdentifier(sb, columnFunction, storage, internalFunction);
+        return sb;
+    }
+
+    /**
+     * Appends the 'as identifier' suffix and registers the identifier, unless the function is nested.
+     */
+    @SuppressWarnings("rawtypes")
+    default void appendFunctionIdentifier(StringBuilder sb, ColumnFunction columnFunction, IdentifierStorage storage, boolean internalFunction) {
         if (!internalFunction && columnFunction.identifier != null && !columnFunction.identifier.trim().isEmpty()) {
             sb.append(" as ").append(columnFunction.identifier).append(SPACE);
             storage.addColumnIdentifiedAsKey(columnFunction.identifier, columnFunction.getFinalColumn());
         }
-        return sb;
     }
 
-    @SuppressWarnings({"rawtypes", "java:S3776"})
-    default <E extends Entity, F, R extends RelatedTo> StringBuilder toColumnFunctionQueryExpression(QueryTarget dataBaseTarget, Column<E, F, R> column, String stringIdentifier, IdentifierStorage storage, String mode, Map<String, Object> params) {
+    @SuppressWarnings({"rawtypes"})
+    default <E extends Entity, F, R extends RelatedTo> StringBuilder toColumnFunctionQueryExpression(Column<E, F, R> column, String stringIdentifier, IdentifierStorage storage, String mode, Map<String, Object> params) {
         StringBuilder sb = new StringBuilder();
         sb.append(mode).append(OPEN_BRACKET);
 
-        if (column instanceof ColumnFunction) {
-
-            Object obj = params.get(ColumnFunction.BEFORE_COL3);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-            obj = params.get(ColumnFunction.BEFORE_COL2);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-            obj = params.get(ColumnFunction.BEFORE_COL);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-
-            ColumnFunction<?, ?, ?, ?> formerColumn = (ColumnFunction<?, ?, ?, ?>) column;
-            sb.append(columnFunctionToExpression(dataBaseTarget, formerColumn, storage, true));
-
-            obj = params.get(ColumnFunction.AFTER_COL);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL2);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL3);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL4);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-        } else {
-            if (column == null && stringIdentifier != null) {
-                sb.append(stringIdentifier);
-            }
-
-            Object obj = params.get(ColumnFunction.BEFORE_COL3);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-            obj = params.get(ColumnFunction.BEFORE_COL2);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-            obj = params.get(ColumnFunction.BEFORE_COL);
-            if (obj != null) {
-                sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage))
-                        .append(COMMA);
-            }
-
-            sb.append(storage.getIdentifierForColumn(dataBaseTarget, column));
-
-            obj = params.get(ColumnFunction.AFTER_COL);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL2);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL3);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
-
-            obj = params.get(ColumnFunction.AFTER_COL4);
-            if (obj != null) {
-                sb.append(SPACE_COMMA)
-                        .append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-            }
+        if (column == null && stringIdentifier != null) {
+            sb.append(stringIdentifier);
         }
+
+        appendFunctionArgumentsBefore(sb, params, storage);
+
+        if (column instanceof ColumnFunction formerColumn) {
+            sb.append(columnFunctionToExpression(formerColumn, storage, true));
+        } else {
+            sb.append(storage.getIdentifierForColumn(this, column));
+        }
+
+        appendFunctionArgumentsAfter(sb, params, storage);
 
         sb.append(CLOSED_BRACKET);
         return sb;
     }
 
+    /**
+     * Appends the function arguments placed before the column, each followed by a comma.
+     */
+    default void appendFunctionArgumentsBefore(StringBuilder sb, Map<String, Object> params, IdentifierStorage storage) {
+        for (String key : new String[]{ColumnFunction.BEFORE_COL3, ColumnFunction.BEFORE_COL2, ColumnFunction.BEFORE_COL}) {
+            Object obj = params.get(key);
+            if (obj != null) {
+                sb.append(objectToSomeInFunctions(obj, storage))
+                        .append(COMMA);
+            }
+        }
+    }
+
+    /**
+     * Appends the function arguments placed after the column, each preceded by a comma.
+     */
+    default void appendFunctionArgumentsAfter(StringBuilder sb, Map<String, Object> params, IdentifierStorage storage) {
+        for (String key : new String[]{ColumnFunction.AFTER_COL, ColumnFunction.AFTER_COL2, ColumnFunction.AFTER_COL3, ColumnFunction.AFTER_COL4}) {
+            Object obj = params.get(key);
+            if (obj != null) {
+                sb.append(SPACE_COMMA)
+                        .append(objectToSomeInFunctions(obj, storage));
+            }
+        }
+    }
+
+    /**
+     * Renders a value as a quoted SQL string literal for this database. Apostrophes are doubled everywhere, and on
+     * MySQL and MariaDB backslashes are doubled too: there a backslash escapes the next character, so
+     * {@code \' OR 1=1 -- } would otherwise end the literal. Values are bound as parameters wherever the SQL allows
+     * it; this is only for the few places where it does not, such as function arguments.
+     */
+    default String toSqlStringLiteral(Object value) {
+        if (value == null) {
+            return NULL;
+        }
+        String text = value.toString();
+        String databaseEngine = getDataBaseProductName();
+        if (DictDatabaseType.MYSQL.equals(databaseEngine) || "MariaDB".equalsIgnoreCase(databaseEngine)) {
+            text = text.replace("\\", "\\\\");
+        }
+        return APOSTROPHE + text.replace(APOSTROPHE, "''") + APOSTROPHE;
+    }
+
     @SuppressWarnings("rawtypes")
-    default StringBuilder objectToSomeInFunctions(QueryTarget dataBaseTarget, Object secondColumn, IdentifierStorage storage) {
+    default StringBuilder objectToSomeInFunctions(Object secondColumn, IdentifierStorage storage) {
         StringBuilder sb = new StringBuilder();
         if (secondColumn != null) {
             sb.append(SPACE);
-            if (secondColumn instanceof ColumnFunction) {
-                sb.append(columnFunctionToExpression(dataBaseTarget, (ColumnFunction) secondColumn, storage, true));
-            } else if (secondColumn instanceof Column) {
-                Column col = (Column) secondColumn;
-
-                sb.append(storage.getIdentifierForColumn(dataBaseTarget, col));
+            if (secondColumn instanceof ColumnFunction secondColumn2) {
+                sb.append(columnFunctionToExpression(secondColumn2, storage, true));
+            } else if (secondColumn instanceof Column col) {
+                sb.append(storage.getIdentifierForColumn(this, col));
             } else if (secondColumn instanceof String) {
-                sb.append(APOSTROPHE)
-                        .append(StandardTypeConverterString.valueStringToSQL(secondColumn))
-                        .append(APOSTROPHE);
-//            }else if (secondColumn instanceof Number){
-//                sb.append(secondColumn);
-            } else if (secondColumn instanceof FunctionKey) {
-                sb.append(((FunctionKey) secondColumn).getKey());
+                sb.append(toSqlStringLiteral(secondColumn));
+            } else if (secondColumn instanceof FunctionKey sc) {
+                sb.append((sc).getKey());
             } else {
                 sb.append(secondColumn);
             }
@@ -959,12 +1016,10 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
     default <E extends Entity, F, R extends RelatedTo> StringBuilder toCastColumnRelationQueryExpression(QueryTarget dataBaseTarget, Column<E, F, R> column, IdentifierStorage storage, String mode, CastType type) {
         StringBuilder sb = new StringBuilder();
         sb.append(mode).append(OPEN_BRACKET);
-        if (column instanceof ColumnFunction) {
-            ColumnFunction<?, ?, ?, ?> formerColumn = (ColumnFunction<?, ?, ?, ?>) column;
-            sb.append(columnFunctionToExpression(dataBaseTarget, formerColumn, storage, true));
+        if (column instanceof ColumnFunction<?, ?, ?, ?> formerColumn) {
+            sb.append(columnFunctionToExpression(formerColumn, storage, true));
         } else {
             sb.append(storage.getIdentifierForColumn(dataBaseTarget, column)).append(" as ").append(type.toString());
-//            storage.addColumnIdentifiedAsKey(columnFunction.identifier,columnFunction.getFinalColumn());
         }
         sb.append(CLOSED_BRACKET);
         return sb;
@@ -982,87 +1037,116 @@ public interface SqlProducer extends QueryResolverTransmitter, DataBaseTargetLog
         int objSize = objects.size();
 
         String mediator = sdb.getMediator();
-        if (mediator == null) {
-            for (int i = 0; i < objSize; i++) {
-                Object obj = objects.get(i);
+        String joiner = mediator == null ? separator : mediator;
+        for (int i = 0; i < objSize; i++) {
+            Object obj = objects.get(i);
 
-                if (obj instanceof ColumnFunction) {
-                    sb.append(columnFunctionToExpression(dataBaseTarget, (ColumnFunction) obj, storage, true));
-                } else if (obj instanceof Column) {
-                    sb.append(storage.getIdentifierForColumn(dataBaseTarget, (Column) obj));
-                } else {
-                    sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-                }
-                if (i < objSize - 1) {
-                    sb.append(separator);
-                }
+            if (obj instanceof ColumnFunction cf) {
+                sb.append(columnFunctionToExpression(cf, storage, true));
+            } else if (obj instanceof Column col) {
+                sb.append(storage.getIdentifierForColumn(dataBaseTarget, col));
+            } else {
+                sb.append(objectToSomeInFunctions(obj, storage));
             }
-        } else {
-            for (int i = 0; i < objSize; i++) {
-                Object obj = objects.get(i);
-
-                if (obj instanceof ColumnFunction) {
-                    sb.append(columnFunctionToExpression(dataBaseTarget, (ColumnFunction) obj, storage, true));
-                } else if (obj instanceof Column) {
-                    sb.append(storage.getIdentifierForColumn(dataBaseTarget, (Column) obj));
-                } else {
-                    sb.append(objectToSomeInFunctions(dataBaseTarget, obj, storage));
-                }
-                if (i < objSize - 1) {
-                    sb.append(mediator);
-                }
+            if (i < objSize - 1) {
+                sb.append(joiner);
             }
         }
 
-
         sb.append(CLOSED_BRACKET).append(SPACE);
-
         return sb;
     }
 
     @Override
-    //TODO: check null
     default String toCallProcedureSqlQuery(String procedureName, ProcedureParameters input, QueryTarget target) {
-        return "call " + procedureName + SPACE + OPEN_BRACKET +
-                input.getValues().stream().map(o -> toProcedureSQL(o, new StringBuilder(), target).toString()).collect(Collectors.joining(",")) +
-                CLOSED_BRACKET;
+        return toBoundCallProcedureSqlQuery(procedureName, input, target).sql();
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * {@inheritDoc} A {@code java.util.Date} which is neither a timestamp, a time nor a SQL date is bound as a SQL
+     * date, as its literal used to be written.
+     */
+    @Override
+    default BoundSql toBoundCallProcedureSqlQuery(String procedureName, ProcedureParameters input, QueryTarget target) {
+        List<Object> parameters = new ArrayList<>();
+        StringJoiner arguments = new StringJoiner(COMMA);
+        for (Object value : input.getValues()) {
+            if (value == null) {
+                arguments.add(NULL);
+            } else {
+                arguments.add(QUESTION_MARK);
+                parameters.add(value.getClass() == Date.class ? new java.sql.Date(((Date) value).getTime()) : value);
+            }
+        }
+        return new BoundSql("call " + procedureName + SPACE + OPEN_BRACKET + arguments + CLOSED_BRACKET, parameters);
+    }
+
+    /**
+     * The frozen query with the given values of its parameters, see {@link #toBoundFrozenSqlQuery}.
+     *
+     * @return the SQL, with a {@code ?} placeholder per value
+     */
     default String withParameters(FrozenQueryProvider frozenQueryProvider, List<Object> parameters) {
+        return toBoundFrozenSqlQuery(frozenQueryProvider, parameters).sql();
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The values used to be written into the SQL as literals, escaped by doubling apostrophes only: on MySQL a
+     * value such as {@code \' OR 1=1 -- } ended the literal and was run as SQL. Each value given is matched by
+     * position with the query's parameters; a collection parameter takes a placeholder per element.
+     */
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    default BoundSql toBoundFrozenSqlQuery(FrozenQueryProvider frozenQueryProvider, List<Object> parameters) {
 
         List<ParameterInjectionPoint> injectionPoints = frozenQueryProvider.getQueryParametersInjectionPoints();
 
         if (injectionPoints.size() != parameters.size()) {
-            throw new DaobabException("The number of parameters (%s) doesn't match with the query parameters count (%s)", injectionPoints.size(), parameters.size());
+            throw new DaobabException("The number of parameters (%s) doesn't match the query's parameter count (%s)", injectionPoints.size(), parameters.size());
         }
 
-        String sqlQuery = frozenQueryProvider.getFrozenQuery();
+        String frozenSql = frozenQueryProvider.getFrozenQuery();
+        StringBuilder sql = new StringBuilder(frozenSql.length());
+        List<Object> values = new ArrayList<>();
+        int position = 0;
+        int nextParameter = 0;
 
-        for (int i = 0; i < parameters.size(); i++) {
-            ParameterInjectionPoint parameterInjectionPoint = injectionPoints.get(i);
-            DaoParam daoParam = parameterInjectionPoint.getParam();
-            Object valueToPut = parameters.get(i);
-            String convertedValueToPut;
-            if (daoParam.isCollection()) {
-                Collection<Object> collection = (Collection<Object>) valueToPut;
-                convertedValueToPut = "(" + collection.stream()
-                        .map(v -> parameterInjectionPoint.getTypeConverter().convertWritingTarget(v))
-                        .collect(Collectors.joining(",")) + ")";
-            } else {
-                convertedValueToPut = parameterInjectionPoint.getTypeConverter().convertWritingTarget(valueToPut);
+        //the frozen parameters follow the SQL: a value for each placeholder, an injection point for each marker
+        for (Object frozenParameter : frozenQueryProvider.getFrozenParameters()) {
+            if (!(frozenParameter instanceof ParameterInjectionPoint point)) {
+                values.add(frozenParameter);
+                continue;
             }
-            sqlQuery = sqlQuery.replace("~~~" + daoParam.getKey() + "~~~", convertedValueToPut);
-        }
+            String marker = parameterMarker(point.getParam());
+            int markerAt = frozenSql.indexOf(marker, position);
+            if (markerAt < 0) {
+                throw new DaobabException("The frozen query has no marker of the parameter %s", point.getParam().getKey());
+            }
+            sql.append(frozenSql, position, markerAt);
+            position = markerAt + marker.length();
 
+            Object value = parameters.get(nextParameter++);
+            TypeConverter typeConverter = point.getTypeConverter();
+            if (point.getParam().isCollection()) {
+                sql.append(convertCollection((Collection<?>) value, typeConverter, values));
+            } else {
+                sql.append(QUESTION_MARK);
+                values.add(typeConverter == null || value == null ? value : typeConverter.convertWritingParameter(value));
+            }
+        }
+        sql.append(frozenSql, position, frozenSql.length());
+
+        BoundSql rv = new BoundSql(sql.toString(), values);
         DataBaseQueryBase<?, ?> query = frozenQueryProvider.unfreeze();
         QueryTarget target = query.getTarget();
         if (target.getShowSql() || query.isLogQueryEnabled()) {
-            target.getLog().info(sqlQuery);
+            target.getLog().info(rv.sql());
         } else {
-            target.getLog().debug(sqlQuery);
+            target.getLog().debug(rv.sql());
         }
-        return sqlQuery;
+        return rv;
     }
 
 }

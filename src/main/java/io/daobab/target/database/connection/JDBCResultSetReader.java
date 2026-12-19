@@ -5,6 +5,7 @@ import io.daobab.creation.EntityCreator;
 import io.daobab.creation.PlateCreator;
 import io.daobab.error.DaobabException;
 import io.daobab.error.DaobabSQLException;
+import io.daobab.dict.DictDatabaseType;
 import io.daobab.error.NoSequenceException;
 import io.daobab.internallogger.ILoggerBean;
 import io.daobab.model.*;
@@ -27,6 +28,13 @@ import java.util.function.Consumer;
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
+
+    /**
+     * JDBC drivers mutate the calendar passed to getTimestamp, so it cannot be shared between threads,
+     * but creating one per cell is a hot-path allocation - hence one calendar per thread.
+     */
+    private static final ThreadLocal<Calendar> DEFAULT_TIMEZONE_CALENDAR =
+            ThreadLocal.withInitial(() -> Calendar.getInstance(TimeZone.getDefault()));
 
     protected Logger log = LoggerFactory.getLogger(this.getClass());
 
@@ -95,7 +103,7 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
                     throw new DaobabException("Problem during reading column " + column + " using TypeConverter: " + typeConverter.getClass().getName(), e);
                 }
             } else if (Timestamp.class.equals(columnType)) {
-                return (F) rs.getTimestamp(columnIndex, Calendar.getInstance(TimeZone.getDefault()));
+                return (F) rs.getTimestamp(columnIndex, DEFAULT_TIMEZONE_CALENDAR.get());
             } else if (columnType.isEnum()) {
                 String rd = rs.getString(columnIndex);
                 if (rd == null) return null;
@@ -140,11 +148,28 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
     }
 
     @Override
-    public int execute(String query, Connection conn, ILoggerBean loggerBean) {
+    public void bindParameters(PreparedStatement stmt, List<Object> parameters) throws SQLException {
+        if (parameters == null) return;
+        for (int i = 0; i < parameters.size(); i++) {
+            bindParameter(stmt, i + 1, parameters.get(i));
+        }
+    }
+
+    private void bindParameter(PreparedStatement stmt, int index, Object value) throws SQLException {
+        if (value instanceof byte[]) {
+            stmt.setBinaryStream(index, new ByteArrayInputStream((byte[]) value));
+        } else {
+            stmt.setObject(index, value);
+        }
+    }
+
+    @Override
+    public int execute(String query, List<Object> parameters, Connection conn, ILoggerBean loggerBean) {
         PreparedStatement stmt = null;
 
         try {
             stmt = conn.prepareStatement(query);
+            bindParameters(stmt, parameters);
             return stmt.executeUpdate();
 
         } catch (SQLException e) {
@@ -159,7 +184,7 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
 
         try (PreparedStatement stmt = conn.prepareStatement(insertQueryParameters.getQuery().toString())) {
             for (int i = 1; i < insertQueryParameters.getCounter(); i++) {
-                stmt.setBinaryStream(i, new ByteArrayInputStream((byte[]) insertQueryParameters.getSpecialParameters().get(i)));
+                bindParameter(stmt, i, insertQueryParameters.getSpecialParameters().get(i));
             }
             return stmt.executeUpdate();
 
@@ -176,7 +201,7 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
             stmt = conn.prepareStatement(insertQueryParameters.getQuery().toString(), Statement.RETURN_GENERATED_KEYS);
 
             for (int i = 1; i < insertQueryParameters.getCounter(); i++) {
-                stmt.setBinaryStream(i, new ByteArrayInputStream((byte[]) insertQueryParameters.getSpecialParameters().get(i)));
+                bindParameter(stmt, i, insertQueryParameters.getSpecialParameters().get(i));
             }
 
             stmt.executeUpdate();
@@ -198,21 +223,54 @@ public class JDBCResultSetReader implements ResultSetReader, ILoggerBean {
     public <F> F getSequenceNextId(Connection conn, String sequenceName, Class<F> fieldClazz) {
         if (sequenceName == null || sequenceName.isEmpty()) throw new NoSequenceException();
         log.debug("Getting the sequence = {}", sequenceName);
-        Statement stmt = null;
+        PreparedStatement stmt = null;
         try {
-            stmt = conn.createStatement();
-            ResultSet rs = stmt.executeQuery("select " + sequenceName + ".nextval from dual");
+            stmt = conn.prepareStatement(sequenceNextValueSql(databaseProductName(conn), sequenceName));
+            ResultSet rs = stmt.executeQuery();
             if (rs.next()) {
                 F rv = readCellEasy(rs, 1, fieldClazz);
                 log.debug("Took the sequence = {} value: {}", sequenceName, rv);
                 return rv;
             } else {
-                throw new DaobabException("Getting the sequence '{}' value failed. Database does not return anything. Is the name of the sequence correct?", sequenceName);
+                throw new DaobabException("Getting the value of sequence '{}' failed. The database returned nothing. Is the sequence name correct?", sequenceName);
             }
         } catch (SQLException e) {
             throw new DaobabSQLException("Error during ID generation of ID by sentence name " + sequenceName, e);
         } finally {
             closeStatement(stmt, this);
+        }
+    }
+
+    /**
+     * The query reading the next value of a sequence, in the dialect of the database. It used to be the Oracle one
+     * for every database ({@code select SEQ.nextval from dual}), which H2 2.x rejects outside its Oracle mode.
+     *
+     * @param databaseProductName the product name the JDBC driver reports, {@code null} when unknown
+     * @param sequenceName        the sequence
+     * @return the select giving the next value as its only cell
+     */
+    public static String sequenceNextValueSql(String databaseProductName, String sequenceName) {
+        if (databaseProductName != null) {
+            if (databaseProductName.equals(DictDatabaseType.H2)
+                    || databaseProductName.equals(DictDatabaseType.MicrosoftSQL)
+                    || databaseProductName.startsWith("HSQL")) {
+                return "select next value for " + sequenceName;
+            }
+            if (databaseProductName.equals(DictDatabaseType.PostgreSQL)) {
+                return "select nextval('" + sequenceName + "')";
+            }
+            if (databaseProductName.equals("MariaDB")) {
+                return "select nextval(" + sequenceName + ")";
+            }
+        }
+        return "select " + sequenceName + ".nextval from dual";
+    }
+
+    private static String databaseProductName(Connection conn) {
+        try {
+            return conn.getMetaData().getDatabaseProductName();
+        } catch (SQLException | RuntimeException e) {
+            return null;
         }
     }
 

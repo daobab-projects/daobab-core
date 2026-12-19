@@ -8,6 +8,8 @@ import io.daobab.target.database.query.DataBaseQueryBase;
 import org.slf4j.Logger;
 
 import java.time.temporal.TemporalAmount;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBaseQueryBase<E, ?>, B extends FrozenDataBaseQueryBase<E, Q, ?>> implements FrozenQueryProvider {
@@ -51,11 +53,19 @@ public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBa
 
     private final List<ParameterInjectionPoint> queryParametersInjectionPoints;
 
+    private final List<Object> frozenParameters;
+
     protected FrozenDataBaseQueryBase(Q originalQuery) {
         this.target = originalQuery.getTarget();
-        IdentifierStorage identifierStorage = new IdentifierStorage();
+        IdentifierStorage identifierStorage = originalQuery.getIdentifierStorage().copyForGeneration();
+        //the values stay bound parameters, as in any other query: they used to be written into the SQL text
         this.frozenQuery = originalQuery.getTarget().toSqlQuery(originalQuery, identifierStorage);
-        this.queryParametersInjectionPoints = identifierStorage.getQueryParameters();
+        this.frozenParameters = Collections.unmodifiableList(new ArrayList<>(identifierStorage.getBoundParameters()));
+        //taken from the bound parameters rather than from the storage, so the parameters of sub queries count too
+        this.queryParametersInjectionPoints = frozenParameters.stream()
+                .filter(ParameterInjectionPoint.class::isInstance)
+                .map(ParameterInjectionPoint.class::cast)
+                .toList();
         this.originalQuery = originalQuery;
     }
 
@@ -63,9 +73,14 @@ public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBa
         return frozenQuery;
     }
 
+    @Override
+    public List<Object> getFrozenParameters() {
+        return frozenParameters;
+    }
+
     protected void validateEmptyParameters() {
         if (areParametersNeeded()) {
-            throw new DaobabException("This query needs %s parameters and got none.", getQueryParametersInjectionPoints().size());
+            throw new DaobabException("This query needs %s parameters but got none.", getQueryParametersInjectionPoints().size());
         }
     }
 
@@ -104,7 +119,7 @@ public abstract class FrozenDataBaseQueryBase<E extends Entity, Q extends DataBa
     @SuppressWarnings("unchecked")
     public B cacheResultsForPeriod(TemporalAmount period) {
         if (areParametersNeeded()) {
-            throw new DaobabException("Cache cannot be used for parameters needed query");
+            throw new DaobabException("Cache cannot be used for a query that needs parameters");
         }
         this.cachedPeriod = period;
         this.cacheUsed = true;

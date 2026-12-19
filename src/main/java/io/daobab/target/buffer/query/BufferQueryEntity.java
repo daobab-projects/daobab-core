@@ -17,6 +17,9 @@ import java.util.Optional;
 
 
 /**
+ * A select of whole entities from an in-memory target; run it with {@code findMany()} / {@code findOne()}.
+ *
+ * @param <E> the selected entity
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class BufferQueryEntity<E extends Entity> extends BufferQueryBase<E, BufferQueryEntity<E>> implements InnerQueryEntity<E>, EntitiesProvider<E> {
@@ -27,6 +30,8 @@ public final class BufferQueryEntity<E extends Entity> extends BufferQueryBase<E
 
     BufferQueryEntity(BufferQueryTarget target, Column<E, ?, ?> column) {
         init(target, target.getEntityName(column.entityClass()));
+        //a target of several tables finds the entities by their class
+        setEntityClass(column.entityClass());
     }
 
     public BufferQueryEntity(BufferQueryTarget target, Map<String, Object> remote) {

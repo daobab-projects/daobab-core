@@ -21,6 +21,14 @@ public class ListProxy<T> implements List<T> {
         this.entities = entities;
     }
 
+    /**
+     * Called after every change made through this list's own methods, for a subclass keeping something derived
+     * from the elements (the indexes of {@link EntitiesBufferIndexed}). A change made through an iterator or a
+     * sub list view does not call it.
+     */
+    protected void onModification() {
+    }
+
     @Override
     public int size() {
         return entities.size();
@@ -53,13 +61,17 @@ public class ListProxy<T> implements List<T> {
 
     @Override
     public boolean add(T t) {
-        return entities.add(t);
+        boolean changed = entities.add(t);
+        onModification();
+        return changed;
     }
 
 
     @Override
     public boolean remove(Object o) {
-        return entities.remove(o);
+        boolean changed = entities.remove(o);
+        onModification();
+        return changed;
     }
 
     @Override
@@ -69,28 +81,38 @@ public class ListProxy<T> implements List<T> {
 
     @Override
     public boolean addAll(Collection<? extends T> collection) {
-        return entities.addAll(collection);
+        boolean changed = entities.addAll(collection);
+        onModification();
+        return changed;
     }
 
 
     @Override
     public boolean addAll(int i, Collection<? extends T> collection) {
-        return entities.addAll(i, collection);
+        boolean changed = entities.addAll(i, collection);
+        onModification();
+        return changed;
     }
 
     @Override
     public boolean removeAll(Collection<?> collection) {
-        return entities.retainAll(collection);
+        //it used to call retainAll, keeping exactly the elements it was asked to remove
+        boolean changed = entities.removeAll(collection);
+        onModification();
+        return changed;
     }
 
     @Override
     public boolean retainAll(Collection<?> collection) {
-        return entities.retainAll(collection);
+        boolean changed = entities.retainAll(collection);
+        onModification();
+        return changed;
     }
 
     @Override
     public void clear() {
         entities.clear();
+        onModification();
     }
 
     @Override
@@ -101,17 +123,22 @@ public class ListProxy<T> implements List<T> {
 
     @Override
     public T set(int i, T e) {
-        return entities.set(i, e);
+        T previous = entities.set(i, e);
+        onModification();
+        return previous;
     }
 
     @Override
     public void add(int i, T e) {
         entities.add(i, e);
+        onModification();
     }
 
     @Override
     public T remove(int i) {
-        return entities.remove(i);
+        T removed = entities.remove(i);
+        onModification();
+        return removed;
     }
 
     @Override

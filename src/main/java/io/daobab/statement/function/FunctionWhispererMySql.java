@@ -21,6 +21,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
+ * A mix-in of the MySQL SQL functions: each method builds a
+ * {@link io.daobab.statement.function.type.ColumnFunction} for the matching SQL function, usable in a select
+ * list, an {@code ORDER BY} or a {@code HAVING} clause. For example:
+ * <pre>{@code
+ * db.select(tabCustomer.colLastName(), upper(tabCustomer.colLastName()))
+ *   .findMany();
+ * }</pre>
+ * The function names come from {@link io.daobab.statement.function.dictionary.DictFunctionMySql}.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings({"rawtypes", "unused"})
@@ -81,7 +90,7 @@ public interface FunctionWhispererMySql {
         List<Object> objects = new ArrayList<>();
         objects.add(field);
         objects.add(query);
-        return new ManyArgumentsFunction<>(DictFunctionMySql.FIELD, query.getFields().get(0).getColumn().getFieldClass(), objects);
+        return new ManyArgumentsFunction<>(DictFunctionMySql.FIELD, query.getFields().getFirst().getColumn().getFieldClass(), objects);
     }
 
     /**
@@ -647,9 +656,9 @@ public interface FunctionWhispererMySql {
      * <p>
      * This function will return one of the following:
      * <p>
-     * If number > 0, it returns 1
-     * If number = 0, it returns 0
-     * If number < 0, it returns -1
+     * If {@code number > 0}, it returns 1
+     * If {@code number = 0}, it returns 0
+     * If {@code number < 0}, it returns -1
      */
     default <E extends Entity, F, R extends RelatedTo> ColumnFunction<E, F, R, Integer> sign(ColumnOrQuery<E, F, R> columnOrQuery) {
         return new ColumnFunction<>(columnOrQuery, DictFunctionMySql.SIGN, Integer.class);

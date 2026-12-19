@@ -19,11 +19,23 @@ public class FieldJsonConversion<F> {
         this(field, JsonConverterManager.INSTANCE);
     }
 
-    @SuppressWarnings("unchecked")
     public FieldJsonConversion(Field<?, F, ?> field, JsonConverterManager manager) {
+        this(field, manager, field.getFieldName());
+    }
+
+    /**
+     * @param jsonName the key the value is written under and read from: the field name, unless another field of
+     *                 the same plate carries that name too
+     */
+    @SuppressWarnings("unchecked")
+    public FieldJsonConversion(Field<?, F, ?> field, JsonConverterManager manager, String jsonName) {
         targetField = field;
-        fieldName = field.getFieldName();
-        jsonConverter = (JsonConverter<F>) manager.getConverter(field).orElseThrow(() -> new DaobabException("Cannot find Json converter for %s", field.getFieldClass()));
+        fieldName = jsonName;
+        if (field.getJsonConverter() != null) {
+            jsonConverter = field.getJsonConverter();
+        } else {
+            jsonConverter = (JsonConverter<F>) manager.getConverter(field).orElseThrow(() -> new DaobabException("Cannot find Json converter for %s", field.getFieldClass()));
+        }
     }
 
     public StringBuilder toJson(StringBuilder sb, F value) {
@@ -57,9 +69,17 @@ public class FieldJsonConversion<F> {
         }
     }
 
+    /**
+     * Converts the raw value of the pair: {@code null} for a JSON {@code null} (the reader hands a bare null over as
+     * {@code null}). A text value arrives verbatim, so an empty string, the string {@code "null"} and the leading or
+     * trailing blanks survive the round trip; any other value is trimmed, and a blank one is taken for {@code null}.
+     */
     public F fromJson(String jsonValue) {
-        if (jsonValue == null || jsonValue.trim().equals("null") || jsonValue.trim().isEmpty()) {
+        if (jsonValue == null) {
             return null;
+        }
+        if (isText()) {
+            return jsonConverter.fromJson(jsonValue);
         }
 
         String trimmedJsonValue = jsonValue.trim();
@@ -68,6 +88,17 @@ public class FieldJsonConversion<F> {
             return null;
         }
         return jsonConverter.fromJson(trimmedJsonValue);
+    }
+
+    /** Whether the field holds text, which is read without trimming it. */
+    private boolean isText() {
+        Class<?> fieldClass = targetField.getFieldClass();
+        return String.class.equals(fieldClass) || Character.class.equals(fieldClass) || char.class.equals(fieldClass);
+    }
+
+    /** The key the value is written under and read from. */
+    public String getJsonName() {
+        return fieldName;
     }
 
     public Field<?, ?, ?> getTargetField() {

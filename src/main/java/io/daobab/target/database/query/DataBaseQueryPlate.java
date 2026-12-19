@@ -18,6 +18,9 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
+ * A select of several columns; each result row is a {@link Plate}, readable also as an entity, a record or a
+ * {@link FlatPlate}.
+ *
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 @SuppressWarnings("unused")
@@ -38,51 +41,48 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
             columns.addAll(target.getColumnsForTable(e));
         }
 
-        TableColumn fieldDao = columns.get(0);
+        TableColumn fieldDao = columns.getFirst();
         if (fieldDao == null) throw new MandatoryColumn();
         init(target, fieldDao.getColumn().getInstance());
-        andColumn(fieldDao.getColumn());
-
-        for (int i = 1; i < columns.size(); i++) {
-            getFields().add(columns.get(i));
-        }
+        getFields().addAll(columns);
         setSingleEntity(entities.length == 1);
     }
 
-    public DataBaseQueryPlate(QueryTarget target, Column<? extends Entity, ?, ?>[] columndaos) {
+    public DataBaseQueryPlate(QueryTarget target, Column<? extends Entity, ?, ?>[] columnd) {
 
-        Column<?, ?, ?> fielddao = columndaos[0];
-        if (fielddao == null) throw new MandatoryColumn();
-        init(target, fielddao.getInstance());
+        Column<?, ?, ?> field = columnd[0];
+        if (field == null) throw new MandatoryColumn();
+        init(target, field.getInstance());
 
-        andColumn(fielddao);
+        andColumn(field);
 
         Set<String> entities = new HashSet<>();
-        for (int i = 1; i < columndaos.length; i++) {
-            getFields().add(getInfoColumn(columndaos[i]));
-            entities.add(target.getEntityName(columndaos[i].entityClass()));
+        for (int i = 1; i < columnd.length; i++) {
+            getFields().add(getInfoColumn(columnd[i]));
+            entities.add(target.getEntityName(columnd[i].entityClass()));
         }
 
         setSingleEntity(entities.size() == 1);
     }
 
     @SuppressWarnings("rawtypes")
-    public DataBaseQueryPlate(QueryTarget target, List<? extends Column> columndaos) {
+    public DataBaseQueryPlate(QueryTarget target, List<? extends Column> column) {
 
-        Column<?, ?, ?> fielddao = columndaos.get(0);
-        if (fielddao == null) throw new MandatoryColumn();
-        init(target, fielddao.getInstance());
-        andColumn(fielddao);
+        Column<?, ?, ?> field = column.getFirst();
+        if (field == null) throw new MandatoryColumn();
+        init(target, field.getInstance());
+        andColumn(field);
 
         Set<String> entities = new HashSet<>();
-        for (int i = 1; i < columndaos.size(); i++) {
-            getFields().add(getInfoColumn(columndaos.get(i)));
-            entities.add(target.getEntityName(columndaos.get(i).entityClass()));
+        for (int i = 1; i < column.size(); i++) {
+            getFields().add(getInfoColumn(column.get(i)));
+            entities.add(target.getEntityName(column.get(i).entityClass()));
         }
 
         setSingleEntity(entities.size() == 1);
     }
 
+    /** Runs the query, flattening every row into a {@link FlatPlate} (values by field name). */
     public FieldsProvider<FlatPlate> flat() {
         return map2(Plate::toFlat);
     }
@@ -103,11 +103,21 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
         return getTarget().readPlateList(modifyQuery(this));
     }
 
+    public <R extends Record> List<R> findManyRecords(Class<R> recordClass) {
+        return getTarget().readRecordPlateList(modifyQuery(this), recordClass);
+    }
+
+
+    public <R extends Record> R findOneRecords(Class<R> recordClass) {
+        return getTarget().readRecordPlate(modifyQuery(this), recordClass);
+    }
+
     @Override
     public Optional<Plate> findFirst() {
         return Optional.ofNullable(getTarget().readPlate(modifyQuery(this)));
     }
 
+    /** Runs the query, reading every row into an entity of {@code clazz}; columns not selected stay {@code null}. */
     public <M extends Entity> List<M> findManyAs(Class<M> clazz) {
         return findMany()
                 .stream()
@@ -115,6 +125,7 @@ public final class DataBaseQueryPlate extends DataBaseQueryBase<Entity, DataBase
                 .collect(Collectors.toList());
     }
 
+    /** Like {@link #findManyAs(Class)}, for the first row only; {@code null} when there is none. */
     public <M extends Entity> M findOneAs(Class<M> clazz) {
         return findFirst().map(p -> p.toEntity(clazz, getFields())).orElse(null);
     }

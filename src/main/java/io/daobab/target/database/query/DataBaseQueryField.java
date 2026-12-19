@@ -18,6 +18,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
+ * A select of a single column; {@code findMany()} returns its values. Usable also as a subquery in a where clause.
+ *
+ * @param <E> the entity owning the column
+ * @param <F> the column's value type
  * @author Klaudiusz Wojtkowiak, (C) Elephant Software
  */
 public final class DataBaseQueryField<E extends Entity, F> extends DataBaseQueryBase<E, DataBaseQueryField<E, F>> implements InnerQueryFieldsProvider<E, F>, QueryExpressionProvider<E>, FieldsProvider<F>, ColumnOrQuery<E, F, RelatedTo> {
@@ -37,6 +41,7 @@ public final class DataBaseQueryField<E extends Entity, F> extends DataBaseQuery
         fromRemote(target, remote);
     }
 
+    /** This subquery as a named result column ({@code (select ...) as asName}). */
     @SuppressWarnings("rawtypes")
     public DummyColumnRelation<Dual, String, RelatedTo> as(String asName) {
         return new DummyColumnRelation<>(this, DummyColumnTemplate.dummyColumn(asName));
@@ -73,9 +78,13 @@ public final class DataBaseQueryField<E extends Entity, F> extends DataBaseQuery
     }
 
     public TableColumn getSelectedColumn() {
-        return fields.get(0);
+        return fields.getFirst();
     }
 
+    /**
+     * Renders the SQL once, for repeated runs. Mark the variable values with {@code DaoParam.param(n)} and supply
+     * them on each run with {@code withParameters(...)}.
+     */
     public FrozenDataBaseQueryField<E,F> freezeQuery() {
         return new FrozenDataBaseQueryField<>(this);
     }
