@@ -44,7 +44,7 @@ public interface Plates extends Serializable, List<Plate>, Cloneable, JsonProvid
         return findFirst().orElse(null);
     }
 
-    /** Another {@code Plates} over the same content; use {@link #clone()} for an independent list. */
+    /** An independent copy of the list (the rows themselves are shared). */
     Plates copy();
 
     /** An independent copy of the list (the rows themselves are shared). */

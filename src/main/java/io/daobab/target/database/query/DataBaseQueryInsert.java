@@ -40,6 +40,7 @@ public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBa
 
 
     private SetFields onDuplicateKeyUpdate;
+    private boolean updateRowOnDuplicate = false;
 
     @SuppressWarnings("unused")
     private DataBaseQueryInsert() {
@@ -315,16 +316,57 @@ public final class DataBaseQueryInsert<E extends Entity> extends DataBaseQueryBa
     /** MySQL {@code ON DUPLICATE KEY UPDATE}: on a key collision the existing row gets these values instead. */
     public DataBaseQueryInsert<E> onDuplicateKeyUpdate(SetFields fields) {
         this.onDuplicateKeyUpdate = fields;
+        this.updateRowOnDuplicate = false;
         return this;
     }
 
+    /**
+     * MySQL upsert: on a key collision the existing row is updated with the values being inserted. The key columns
+     * are left as they are.
+     */
     public DataBaseQueryInsert<E> orUpdateRow() {
-        return this.onDuplicateKeyUpdate(new SetFields());
+        //an empty set rendered a bare "on duplicate key update" - invalid SQL. The assignments are taken from the
+        //inserted values when the SQL is rendered, so a set(...) made after this call is followed too.
+        this.onDuplicateKeyUpdate = null;
+        this.updateRowOnDuplicate = true;
+        return this;
     }
 
 
+    /** The {@code ON DUPLICATE KEY UPDATE} assignments, or {@code null} when there are none. */
     public SetFields getOnDuplicateKeyUpdate() {
-        return onDuplicateKeyUpdate;
+        return updateRowOnDuplicate ? insertedValuesWithoutKey() : onDuplicateKeyUpdate;
+    }
+
+    /** The inserted assignments, minus the key columns: what {@link #orUpdateRow()} writes on a collision. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private SetFields insertedValuesWithoutKey() {
+        if (setFields == null) {
+            throw new DaobabException("orUpdateRow() needs the inserted values; an insert ... select has none");
+        }
+        List<Column<?, ?, ?>> keyColumns = new ArrayList<>();
+        if (entity instanceof PrimaryKey pk) {
+            keyColumns.add(pk.colID());
+        } else if (entity instanceof PrimaryCompositeKey cpk) {
+            for (Object tableColumn : cpk.colCompositeId()) {
+                keyColumns.add(((TableColumn) tableColumn).getColumn());
+            }
+        }
+        SetFields rv = new SetFields();
+        for (int i = 1; i < setFields.getCounter(); i++) {
+            Column column = setFields.getFieldForPointer(i);
+            if (column == null || keyColumns.stream().anyMatch(column::equalsColumn)) continue;
+            Object value = setFields.getValueForPointer(i);
+            if (value == null) {
+                rv.setNull(column);
+            } else {
+                rv.setValue(column, value);
+            }
+        }
+        if (rv.size() == 0) {
+            throw new DaobabException("orUpdateRow() needs a column to update besides the key columns of %s", getEntityName());
+        }
+        return rv;
     }
 
     public int getMode() {

@@ -572,7 +572,8 @@ public class EntityList<E extends Entity> extends EntitiesBufferIndexed<E> imple
 
     @Override
     public EntityList<E> copy() {
-        return new EntityList<>(this, this.entityClazz);
+        //wrapping this list itself made the "copy" a view of it: a change to either showed in both
+        return new EntityList<>(new ArrayList<>(this), this.entityClazz);
     }
 
     @SuppressWarnings("unchecked")

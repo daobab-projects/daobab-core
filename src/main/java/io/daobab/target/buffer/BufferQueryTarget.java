@@ -10,7 +10,6 @@ import io.daobab.target.buffer.query.*;
 import io.daobab.target.buffer.single.Entities;
 import io.daobab.target.buffer.transaction.OpenedTransactionBufferTarget;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -34,26 +33,26 @@ public interface BufferQueryTarget extends Target, BufferQueryHandler {
         return new BufferQueryInsert<>(this, entity);
     }
 
-    /** Inserts every entity in one transaction. */
+    /** Inserts every entity, one after another. */
     default <E extends Entity> boolean insertAll(Collection<E> entities) {
-        OpenedTransactionBufferTarget transactionTarget = this.beginTransaction();
+        //no buffer implements a transaction (beginTransaction() threw or returned null), so the entities are
+        //inserted directly, as EntityList and NonHeapBuffer, which override this, do
         for (E entity : entities) {
-            BufferQueryInsert<E> q = new BufferQueryInsert<>(transactionTarget, entity);
-            q.execute(false);
+            insert(entity).execute(false);
         }
-        transactionTarget.commit();
         return true;
     }
 
+    /**
+     * As {@link #insertAll(Collection)}: a buffer has no transactions to commit, so {@code commitEvery} only has to
+     * be at least 1. Every entity is inserted exactly once.
+     */
     default <E extends Entity> boolean insertAll(Collection<E> entities, int commitEvery) {
-        Collection<E> sub = new ArrayList<>();
-        entities.forEach(entity -> {
-            sub.add(entity);
-            if (sub.size() > commitEvery) {
-                insertAll(sub);
-            }
-        });
-        return insertAll(sub);
+        //the batch list used to be never emptied, so the entities already inserted were inserted again and again
+        if (commitEvery < 1) {
+            throw new DaobabException("commitEvery has to be at least 1, got %s", commitEvery);
+        }
+        return insertAll(entities);
     }
 
     /** Prepares an update of the entity's row (by its primary key), writing every other column - nulls included. */
@@ -174,24 +173,43 @@ public interface BufferQueryTarget extends Target, BufferQueryHandler {
         return new BufferQueryPlate(this, columns);
     }
 
-    /** Like {@link #delete(Entity)}, for an entity with a primary key. */
+    /**
+     * Prepares a delete of the entity, matched by its primary key; run it with {@code execute()}.
+     *
+     * @throws DaobabException when the entity has no primary key value
+     */
     default <E extends PrimaryKey<E, F, ?>, F> BufferQueryDelete<E> deletePkEntity(E entity) {
-        return new BufferQueryDelete<>(this, entity);
+        return primaryKeyDelete(this, entity);
     }
 
-    /** Like {@link #delete(Entity)}, for an entity with a composite key. */
+    /** Like {@link #deletePkEntity(PrimaryKey)}, matched by the entity's composite key. */
     default <E extends PrimaryCompositeKey<E, K>, K extends Composite> BufferQueryDelete<E> deletePkEntity(E entity) {
-        return new BufferQueryDelete<>(this, entity);
+        //without the where a buffer deleted every entity of the table, not just this one
+        return new BufferQueryDelete<>(this, entity).where(entity.getCompositeKeyWhere(entity));
     }
 
-    /** Prepares a delete of the entity's rows matching the where clause you add; run it with {@code execute()}. */
+    private static <E extends PrimaryKey<E, F, ?>, F> BufferQueryDelete<E> primaryKeyDelete(BufferQueryTarget target, E entity) {
+        F id = entity.getId();
+        if (id == null) {
+            throw new DaobabException("Cannot delete %s by its primary key: the key is null", entity.entityClass().getSimpleName());
+        }
+        return new BufferQueryDelete<>(target, entity).whereEqual(entity.colID(), id);
+    }
+
+    /**
+     * Prepares a delete of the entity's rows matching the where clause you add; run it with {@code execute()}.
+     * Unlike a database, a buffer does not refuse a delete without a where clause - it matches every entity.
+     */
     default <E extends Entity> BufferQueryDelete<E> delete(E entity) {
         return new BufferQueryDelete<>(this, entity);
     }
 
+    /** Deletes every entity of the collection from {@code target}, each matched by its primary key. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
     default <E extends PrimaryKey<E, ?, ?>> void deleteCollection(BufferQueryTarget target, Collection<E> entityCollection) {
-        for (E entity : entityCollection) {
-            target.delete(entity);
+        //the deletes used to be only built, never executed, so nothing was deleted
+        for (PrimaryKey entity : entityCollection) {
+            primaryKeyDelete(target, entity).execute(false);
         }
     }
 

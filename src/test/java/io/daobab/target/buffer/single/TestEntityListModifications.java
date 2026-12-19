@@ -9,14 +9,17 @@ import io.daobab.test.dao.table.Actor;
 import io.daobab.test.dao.table.Category;
 import io.daobab.test.dao.table.Film;
 import io.daobab.test.dao.table.Language;
+import io.daobab.test.dao.table.VersionedComposite;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The insert and update queries of an {@link EntityList}: they threw TargetDoesNotSupport.
@@ -162,5 +165,80 @@ class TestEntityListModifications implements SakilaTables {
         assertEquals(List.of("UNO", "TWO"), target.select(tabActor.colLastName()).findMany());
         assertEquals(5, target.select(tabFilm.colFilmId()).findMany().size());
         assertSame(actors, target.getEntities(tabActor));
+    }
+
+    @Test
+    void deletePkEntityRemovesOnlyThatEntity() {
+        EntityList<Film> films = tenFilms();
+
+        //the key was not put into the where clause: a buffer took the delete as one of the whole table
+        assertEquals(1, films.deletePkEntity(new Film().setFilmId(5)).execute());
+
+        assertEquals(9, films.size());
+        assertEquals(List.of(1, 2, 3, 4, 6, 7, 8, 9, 10), films.select(tabFilm.colFilmId()).findMany());
+    }
+
+    @Test
+    void deletePkEntityRemovesOnlyTheEntityOfItsCompositeKey() {
+        EntityList<VersionedComposite> seats = new EntityList<>(new ArrayList<>(List.of(
+                new VersionedComposite().setEventId(1).setSeatNo(1),
+                new VersionedComposite().setEventId(1).setSeatNo(2),
+                new VersionedComposite().setEventId(2).setSeatNo(1))), VersionedComposite.class);
+
+        assertEquals(1, seats.deletePkEntity(new VersionedComposite().setEventId(1).setSeatNo(2)).execute());
+
+        assertEquals(2, seats.size());
+        assertTrue(seats.stream().noneMatch(s -> s.colEventId().getValue(s) == 1 && s.colSeatNo().getValue(s) == 2));
+    }
+
+    @Test
+    void deletePkEntityRefusesAnEntityWithoutAKey() {
+        EntityList<Film> films = tenFilms();
+
+        assertThrows(DaobabException.class, () -> films.deletePkEntity(new Film().setTitle("no key")));
+        assertEquals(10, films.size());
+    }
+
+    @Test
+    void deleteCollectionRemovesTheEntities() {
+        EntityList<Film> films = tenFilms();
+
+        //the deletes were only built, never executed: nothing was removed
+        films.deleteCollection(films, List.of(new Film().setFilmId(2), new Film().setFilmId(4)));
+
+        assertEquals(8, films.size());
+        assertFalse(films.select(tabFilm.colFilmId()).findMany().contains(2));
+        assertFalse(films.select(tabFilm.colFilmId()).findMany().contains(4));
+    }
+
+    @Test
+    void insertAllOfATargetWithoutItsOwnInsertsEveryEntityOnce() {
+        EntityList<Actor> actors = new EntityList<>(new ArrayList<>(), Actor.class);
+        MultiEntityTarget target = new MultiEntityTarget(actors);
+
+        //the default insertAll opened a transaction no buffer has (a NullPointerException), and the batched one
+        //kept every inserted entity in its batch, inserting them again and again
+        target.insertAll(List.of(new Actor().setActorId(1), new Actor().setActorId(2)));
+        target.insertAll(List.of(new Actor().setActorId(3), new Actor().setActorId(4), new Actor().setActorId(5)), 1);
+
+        assertEquals(List.of(1, 2, 3, 4, 5), target.select(tabActor.colActorId()).findMany());
+        assertThrows(DaobabException.class, () -> target.insertAll(List.of(new Actor().setActorId(6)), 0));
+    }
+
+    @Test
+    void aCopyIsIndependentOfTheOriginal() {
+        EntityList<Film> films = tenFilms();
+        Plates plates = new PlateBuffer(new ArrayList<>(films.select(tabFilm.colFilmId(), tabFilm.colTitle()).findMany()));
+
+        //copy() wrapped the list itself: a change to the copy showed in the original
+        Entities<Film> filmsCopy = films.copy();
+        filmsCopy.removeFirst();
+        Plates platesCopy = plates.copy();
+        platesCopy.removeFirst();
+
+        assertEquals(10, films.size());
+        assertEquals(9, filmsCopy.size());
+        assertEquals(10, plates.size());
+        assertEquals(9, platesCopy.size());
     }
 }

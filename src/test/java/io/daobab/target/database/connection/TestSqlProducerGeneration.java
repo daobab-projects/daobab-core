@@ -4,6 +4,7 @@ import io.daobab.dict.DictDatabaseType;
 import io.daobab.model.ProcedureParameters;
 import io.daobab.query.base.QuerySpecialParameters;
 import io.daobab.statement.condition.Order;
+import io.daobab.statement.condition.SetFields;
 import io.daobab.target.database.MockDataBase;
 import io.daobab.target.database.converter.dateformat.DatabaseDateConverterMySql;
 import io.daobab.target.database.query.*;
@@ -385,6 +386,37 @@ class TestSqlProducerGeneration implements SakilaTables {
         assertTrue(sql.contains("values"));
         assertTrue(parameters.getSpecialParameters().containsValue("MATRIX"));
         assertTrue(parameters.getSpecialParameters().containsValue(136));
+    }
+
+    @Test
+    void orUpdateRowUpdatesTheInsertedColumnsExceptTheKey() {
+        Film film = new Film()
+                .setFilmId(5)
+                .setTitle("MATRIX")
+                .setLength(136);
+
+        //an empty set used to be rendered: a bare "on duplicate key update", which no database accepts
+        QuerySpecialParameters parameters = mysql.toInsertSqlQuery(mysql.insert(film).orUpdateRow());
+        String sql = normalize(parameters.getQuery());
+        String onDuplicate = sql.substring(sql.indexOf("on duplicate key update") + "on duplicate key update".length());
+
+        assertTrue(onDuplicate.contains("TITLE = ?"), sql);
+        assertTrue(onDuplicate.contains("LENGTH = ?"), sql);
+        assertFalse(onDuplicate.contains("FILM_ID"), "the key column is left as it is: " + sql);
+        assertEquals(placeholders(sql), parameters.getCounter() - 1L);
+    }
+
+    @Test
+    void orUpdateRowFollowsTheValuesSetAfterIt() {
+        Film film = new Film().setFilmId(5).setTitle("MATRIX");
+
+        DataBaseQueryInsert<Film> query = mysql.insert(film).orUpdateRow()
+                .set(new SetFields().setValue(tabFilm.colTitle(), "RELOADED"));
+        String sql = normalize(mysql.toInsertSqlQuery(query).getQuery());
+        String onDuplicate = sql.substring(sql.indexOf("on duplicate key update"));
+
+        assertTrue(onDuplicate.contains("TITLE = ?"), sql);
+        assertFalse(onDuplicate.contains("LENGTH"), sql);
     }
 
     //------------------------------------------------ frozen queries ------------------------------------------------

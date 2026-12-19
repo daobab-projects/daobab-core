@@ -10,6 +10,7 @@ import io.daobab.target.database.MockDataBase;
 import io.daobab.target.database.query.frozen.DaoParam;
 import io.daobab.target.database.query.frozen.FrozenDataBaseQueryField;
 import io.daobab.test.dao.table.Actor;
+import io.daobab.test.dao.table.VersionedComposite;
 import io.daobab.transaction.Propagation;
 import org.junit.jupiter.api.Test;
 
@@ -472,6 +473,80 @@ class TestTransactionConnectionHandling {
 
         assertEquals(0, target.log.savepointsSet, "no savepoint on a connection the transaction already returned");
         assertEquals(1, target.log.connectionsOpened, "and no fresh connection taken behind the caller's back");
+    }
+
+    // ---------------------------------------------------------------- deletePkEntity / deleteCollection
+
+    @Test
+    void deletePkEntityDeletesTheRowOfItsKey() {
+        StubTarget target = new StubTarget();
+
+        //the key was never put into the where clause, so the delete was refused for having none
+        int deleted = target.deletePkEntity(actor(7, "NICK", "WAHLBERG")).execute();
+
+        assertEquals(1, deleted);
+        assertEquals(1, target.log.statements.size());
+        assertTrue(target.log.statements.getFirst().toLowerCase().contains("where"), target.log.statements.getFirst());
+        assertEquals(List.of(7), target.log.boundValues);
+    }
+
+    @Test
+    void deletePkEntityDeletesTheRowOfItsCompositeKey() {
+        StubTarget target = new StubTarget();
+
+        target.deletePkEntity(new VersionedComposite().setEventId(3).setSeatNo(4)).execute();
+
+        String sql = target.log.statements.getFirst();
+        assertTrue(sql.contains("EVENT_ID") && sql.contains("SEAT_NO"), sql);
+        assertEquals(List.of(3, 4), target.log.boundValues);
+    }
+
+    @Test
+    void deletePkEntityRefusesAnEntityWithoutAKey() {
+        StubTarget target = new StubTarget();
+
+        assertThrows(DaobabException.class, () -> target.deletePkEntity(new Actor().setLastName("NOKEY")));
+        assertEquals(0, target.log.connectionsOpened);
+    }
+
+    @Test
+    void deleteCollectionDeletesEveryEntityInOneTransaction() {
+        StubTarget target = new StubTarget();
+
+        //the deletes were only built, never executed: nothing reached the database
+        target.deleteCollection(target, actors(3));
+
+        assertEquals(3, target.log.statements.size());
+        assertEquals(List.of(1, 2, 3), target.log.boundValues);
+        assertEquals(1, target.log.connectionsOpened, "one transaction for the whole collection");
+        assertEquals(1, target.log.commits);
+        assertEquals(1, target.log.closes);
+    }
+
+    @Test
+    void deleteCollectionRollsBackWhenADeleteFails() {
+        StubTarget target = new StubTarget();
+        target.failOnExecute = true;
+
+        assertThrows(DaobabSQLException.class, () -> target.deleteCollection(target, actors(3)));
+
+        assertEquals(0, target.log.commits);
+        assertEquals(1, target.log.rollbacks);
+        assertEquals(1, target.log.closes, "the connection goes back to the pool");
+    }
+
+    @Test
+    void deleteCollectionJoinsAnOpenTransaction() {
+        StubTarget target = new StubTarget();
+        OpenTransactionDataBaseTargetImpl tx = target.beginTransaction();
+
+        tx.deleteCollection(tx, actors(2));
+        assertEquals(0, target.log.commits, "the owner of the transaction decides on the commit");
+        tx.commit();
+
+        assertEquals(2, target.log.statements.size());
+        assertEquals(1, target.log.connectionsOpened);
+        assertEquals(1, target.log.commits);
     }
 
     // ---------------------------------------------------------------- batched insertAll / replaceAll

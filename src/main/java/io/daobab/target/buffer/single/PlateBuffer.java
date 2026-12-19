@@ -368,7 +368,8 @@ public class PlateBuffer extends PlateBufferIndexed implements Plates, Statistic
 
     @Override
     public PlateBuffer copy() {
-        return new PlateBuffer(this);
+        //wrapping this buffer itself made the "copy" a view of it: a change to either showed in both
+        return new PlateBuffer(new ArrayList<>(this));
     }
 
     @Override

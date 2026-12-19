@@ -291,14 +291,27 @@ public interface QueryTarget extends Target, QueryDataBaseHandler, FrozenQueryBu
         return new DataBaseQueryPlate(this, columns);
     }
 
-    /** Like {@link #delete(Entity)}, for an entity with a primary key. */
+    /**
+     * Prepares a delete of the entity's row, matched by its primary key; run it with {@code execute()}.
+     *
+     * @throws DaobabException when the entity has no primary key value
+     */
     default <E extends PrimaryKey<E, F, ?>, F> DataBaseQueryDelete<E> deletePkEntity(E entity) {
-        return new DataBaseQueryDelete<>(this, entity);
+        return primaryKeyDelete(this, entity);
     }
 
-    /** Like {@link #delete(Entity)}, for an entity with a composite key. */
+    /** Like {@link #deletePkEntity(PrimaryKey)}, matched by the entity's composite key. */
     default <E extends PrimaryCompositeKey<E, K>, K extends Composite> DataBaseQueryDelete<E> deletePkEntity(E entity) {
-        return new DataBaseQueryDelete<>(this, entity);
+        //the where was missing: the delete was refused for having none, unless the caller added one by hand
+        return new DataBaseQueryDelete<>(this, entity).where(entity.getCompositeKeyWhere(entity));
+    }
+
+    private static <E extends PrimaryKey<E, F, ?>, F> DataBaseQueryDelete<E> primaryKeyDelete(QueryTarget target, E entity) {
+        F id = entity.getId();
+        if (id == null) {
+            throw new DaobabException("Cannot delete %s by its primary key: the key is null", entity.entityClass().getSimpleName());
+        }
+        return new DataBaseQueryDelete<>(target, entity).whereEqual(entity.colID(), id);
     }
 
     /**
@@ -309,9 +322,30 @@ public interface QueryTarget extends Target, QueryDataBaseHandler, FrozenQueryBu
         return new DataBaseQueryDelete<>(this, entity);
     }
 
+    /**
+     * Deletes the row of every entity (matched by its primary key) on {@code target}, as one unit of work: joins
+     * the transaction open there, or runs in a transaction of its own that is rolled back when any delete fails.
+     */
     default <E extends PrimaryKey<E, ?, ?>> void deleteCollection(QueryTarget target, Collection<E> entityCollection) {
-        for (E entity : entityCollection) {
-            target.delete(entity);
+        //the deletes used to be only built, never executed, so nothing was deleted
+        if (target.isTransactionActive()) {
+            deleteEach(target, entityCollection);
+            return;
+        }
+        OpenedTransactionDataBaseTarget transaction = target.beginTransaction();
+        try {
+            deleteEach(transaction, entityCollection);
+            transaction.commit();
+        } catch (RuntimeException e) {
+            transaction.rollback();
+            throw e;
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void deleteEach(QueryTarget target, Collection<? extends PrimaryKey> entities) {
+        for (PrimaryKey entity : entities) {
+            primaryKeyDelete(target, entity).execute(false);
         }
     }
 

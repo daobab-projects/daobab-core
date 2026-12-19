@@ -44,7 +44,7 @@ public interface Entities<E extends Entity> extends EntitiesProvider<E>, Seriali
         return new NonHeapEntities<>(this);
     }
 
-    /** Another {@code Entities} over the same content; use {@link #clone()} for an independent list. */
+    /** An independent copy of the list (the entities themselves are shared). */
     Entities<E> copy();
 
     /** An independent copy of the list (the entities themselves are shared). */
